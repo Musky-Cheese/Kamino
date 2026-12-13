@@ -34,7 +34,7 @@ const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3
 const _q = new THREE.Quaternion();
 
 /** Two-bone IK in world space: bend `upper`/`lower` so `hand` reaches `target`, elbow toward `pole`. */
-function solveTwoBone(upper: THREE.Object3D, lower: THREE.Object3D, hand: THREE.Object3D, target: THREE.Vector3, pole: THREE.Vector3): void {
+export function solveTwoBone(upper: THREE.Object3D, lower: THREE.Object3D, hand: THREE.Object3D, target: THREE.Vector3, pole: THREE.Vector3): void {
   upper.getWorldPosition(_a);
   lower.getWorldPosition(_b);
   hand.getWorldPosition(_c);
@@ -410,7 +410,7 @@ function humanoidRig(kind: "clone" | "b1" | "b1_sniper", t: Template): Rig {
   const pole = new THREE.Vector3(), target = new THREE.Vector3(), axis = new THREE.Vector3();
 
   return {
-    root, head, muzzle: named("muzzle"),
+    root, head, muzzle: named("muzzle"), leftHand: isClone ? arms[0].hand : undefined,
     laserSight: kind === "b1_sniper" ? targetingBeam(named("muzzle")) : undefined,
     meshes: isClone ? [] : meshes, height: t.height, hipHeight: t.hipHeight,
     animate(pose: Pose) {
@@ -439,6 +439,11 @@ function humanoidRig(kind: "clone" | "b1" | "b1_sniper", t: Template): Rig {
       axis.copy(LEFT).applyQuaternion(root.getWorldQuaternion(_q)).normalize();
       const pitch = THREE.MathUtils.clamp(pose.aimPitch, -.7, .7) * .5;
       for (const s of spine) rotateWorld(s, new THREE.Quaternion().setFromAxisAngle(axis, pitch));
+      const arc = isClone && pose.throwing;
+      if (arc) {
+        const twist = new THREE.Quaternion().setFromAxisAngle(THREE.Object3D.DEFAULT_UP, .16 * arc.windup - .14 * arc.swing);
+        for (const s of spine) rotateWorld(s, twist);
+      }
       if (!isClone) {
         // Keep the sensor axis on target, independent of the human clip's idle head turns.
         const look = root.getWorldQuaternion(_q).multiply(new THREE.Quaternion().setFromEuler(
@@ -447,7 +452,7 @@ function humanoidRig(kind: "clone" | "b1" | "b1_sniper", t: Template): Rig {
         head.quaternion.copy(head.parent!.getWorldQuaternion(new THREE.Quaternion()).invert()).multiply(look);
       }
       recoil = pose.firing ? (kind === "b1_sniper" ? .055 : .024) : recoil * Math.exp(-pose.delta * 20);
-      placeRifle(pitch * 2 - recoil * .52);
+      placeRifle(pitch * 2 - recoil * .52 + (arc ? .53 * arc.reach : 0));
       rifle.position.z -= recoil;
       rifle.updateMatrixWorld(true);
       // Hands on the rifle.
@@ -457,6 +462,10 @@ function humanoidRig(kind: "clone" | "b1" | "b1_sniper", t: Template): Rig {
         // Elbows down, out to the side and slightly back.
         pole.copy(down).addScaledVector(axis, arm.side * .6).addScaledVector(back, .3);
         target.copy(grips[i]).applyMatrix4(rifle.matrixWorld);
+        if (arc && i === 0) {
+          target.lerp(arc.wrist, arc.reach);
+          pole.addScaledVector(axis, arc.windup).addScaledVector(down, -arc.windup);
+        }
         solveTwoBone(arm.upper, arm.lower, arm.hand, target, pole);
       });
     },

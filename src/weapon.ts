@@ -5,6 +5,7 @@ import type { WeaponId } from "./config";
 import { reflectSky } from "./armor";
 import { addWear } from "./surfaces";
 import { glowTexture, grimeTextures } from "./textures";
+import { ThrowArm, type ThrowPose } from "./throwAnimation";
 
 export type WeaponSpec = {
   id: WeaponId;
@@ -138,7 +139,7 @@ export type ViewState = {
   grounded: boolean;
   crouch: number;
   reload: number | null;
-  throwing: number | null;
+  throwing: ThrowPose | null;
   swap: number;
   spin: number;
   heat: number;
@@ -163,6 +164,8 @@ export class Viewmodel {
   readonly root = new THREE.Group();
   readonly muzzle = new THREE.Object3D();
   private readonly holder = new THREE.Group();
+  private readonly throwArm: ThrowArm;
+  private readonly supportHands: { hand: THREE.Group; rest: THREE.Vector3 }[] = [];
   private readonly rigs: Record<WeaponId, WeaponRig>;
   private active: WeaponId = "dc15a";
   private readonly flash: THREE.Sprite;
@@ -196,6 +199,8 @@ export class Viewmodel {
       reflectSky(finish);
     }
     const glove = new THREE.MeshStandardMaterial({ color: 0x21282d, metalness: .08, roughness: .76 });
+    this.throwArm = new ThrowArm(armor, glove);
+    this.root.add(this.throwArm.root);
     const blue = new THREE.MeshStandardMaterial({ color: 0x0b1a22, emissive: 0x52c8ff, emissiveIntensity: 1.25 });
     const lens = new THREE.MeshStandardMaterial({ color: 0x244f66, metalness: .7, roughness: .14, emissive: 0x0a2738, emissiveIntensity: .45 });
     const lensSheen = new THREE.MeshBasicMaterial({ color: 0x8cdcff, transparent: true, opacity: .22, depthWrite: false, toneMapped: false });
@@ -386,6 +391,7 @@ export class Viewmodel {
     const leftHand = new THREE.Group();
     leftHand.position.set(...leftPos);
     leftHand.name = "gauntlet";
+    this.supportHands.push({ hand: leftHand, rest: leftHand.position.clone() });
     parent.add(leftHand);
     add(new RoundedBoxGeometry(.075, .06, .1, 2, .02), glove, -.02, -.02, 0, 0, 0, .3, leftHand);
     add(new RoundedBoxGeometry(.07, .065, .08, 1, .02), glove, -.04, -.07, .05, .9, -.5, .4, leftHand);
@@ -538,12 +544,20 @@ export class Viewmodel {
       rig.cell.position.y = state.weapon === "dc15s" ? -.075 : -.085;
       rig.cell.visible = true;
     }
-    if (state.throwing !== null) {
-      const dip = Math.sin(state.throwing * Math.PI);
-      pos.y -= dip * .16;
-      rx -= dip * .5;
+    const reach = state.throwing?.reach ?? 0;
+    pos.x += reach * .046;
+    pos.y -= reach * .11;
+    rx -= reach * .29;
+    rz -= reach * .24;
+    for (const { hand, rest } of this.supportHands) {
+      hand.visible = !state.throwing?.drawn;
+      hand.position.copy(rest);
+      hand.position.x -= reach * .19;
+      hand.position.y -= reach * .34;
+      hand.position.z += reach * .14;
     }
     this.root.position.lerp(pos, Math.min(1, delta * 18));
+    this.throwArm.update(state.throwing, this.root.position);
     this.holder.visible = state.scope < .5;
     this.holder.rotation.x = THREE.MathUtils.lerp(this.holder.rotation.x, rx, Math.min(1, delta * 14));
     this.holder.rotation.y = THREE.MathUtils.lerp(this.holder.rotation.y, ry, Math.min(1, delta * 12));

@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import { grimeTextures } from "./textures";
-import { buildModelRig } from "./characters";
+import { buildModelRig, solveTwoBone } from "./characters";
 import { assembly, finishes as metal } from "./armor";
 import { buildDroideka } from "./droideka";
 import { specialist } from "./specialists";
@@ -28,6 +28,8 @@ export type Pose = {
   /** 1 on the frame a hit lands, decaying to 0. */
   flinch: number;
   firing: boolean;
+  /** Player's off-hand target in world space. */
+  throwing?: { wrist: THREE.Vector3; reach: number; windup: number; swing: number } | null;
 };
 
 export type ShieldUniforms = {
@@ -42,6 +44,7 @@ export type Rig = {
   root: THREE.Group;
   /** Subtree whose meshes count as head hits. */
   head: THREE.Object3D;
+  leftHand?: THREE.Object3D;
   muzzle: THREE.Object3D;
   alternateMuzzle?: THREE.Object3D;
   /** Optional wrist-rocket launcher muzzle on the B2-HA Siege Boss. */
@@ -476,14 +479,20 @@ export function buildRig(kind: ActorKind, variant = 0): Rig {
     case "b2_boss": return procedural(buildB2(true));
     case "aqua": return specialist(true);
     case "bx_commando": return specialist(false);
-    case "clone": return procedural(buildClone(variant));
+    case "clone": return procedural(buildClone(variant), true);
   }
 }
 
-function procedural(rig: ProceduralRig): Rig {
+function procedural(rig: ProceduralRig, clone = false): Rig {
+  const leftHand = clone ? new THREE.Object3D() : undefined;
+  if (leftHand) {
+    leftHand.position.y = -.3;
+    rig.elbows[1].add(leftHand);
+  }
   return {
     root: rig.root,
     head: rig.head,
+    leftHand,
     muzzle: rig.muzzle,
     rocketMuzzle: rig.rocketMuzzle,
     shield: rig.shield,
@@ -494,6 +503,12 @@ function procedural(rig: ProceduralRig): Rig {
     height: rig.height,
     animate: (pose) => {
       animateProcedural(rig, pose.phase, pose.stride, pose.aimPitch - pose.flinch * .35, pose.time, pose.crouch);
+      if (leftHand && pose.throwing) {
+        const { wrist, reach, windup } = pose.throwing;
+        const target = leftHand.getWorldPosition(new THREE.Vector3()).lerp(wrist, reach);
+        const pole = new THREE.Vector3(.7, -1 + windup, -.35).applyQuaternion(rig.root.quaternion);
+        solveTwoBone(rig.shoulders[1], rig.elbows[1], leftHand, target, pole);
+      }
     },
     animateDeath: (t) => {
       const k = Math.min(1, t / .55);

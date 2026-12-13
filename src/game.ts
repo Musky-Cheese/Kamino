@@ -32,6 +32,7 @@ import { loadSurfaces } from "./surfaces";
 import { AirBattle, type Craft } from "./airbattle";
 import { STEP_HEIGHT } from "./navigation";
 import { Viewmodel, WEAPON_ORDER, WEAPON_SPECS } from "./weapon";
+import { RELEASE, THROW_DURATION, createThrowProp, sampleThrow, setPropDistance, type ThrowPose } from "./throwAnimation";
 import { World } from "./world";
 import { InteractiveWorld, type DestructibleProp, type PickupKind } from "./interactive";
 import { commendationRank, loadProgress, recordCampaignVictory, recordSectorCleared, recordWaveRun } from "./progress";
@@ -95,10 +96,8 @@ type WaveRuntime = {
   inBreak: boolean;
 };
 
-type Grenade = {
-  kind: "thermal" | "emp";
-  mesh: THREE.Group;
-  light: THREE.Mesh;
+type HeldProp = ReturnType<typeof createThrowProp>;
+type Grenade = HeldProp & {
   velocity: THREE.Vector3;
   fuse: number;
   beep: number;
@@ -293,6 +292,7 @@ export class KaminoGame {
   private grenades = 3;
   private empPoppers = 2;
   private readonly thrown: Grenade[] = [];
+  private held: HeldProp | null = null;
   private throwStart = -10;
   private bactaReadyAt = 0;
   private scanReadyAt = 0;
@@ -505,6 +505,7 @@ export class KaminoGame {
     this.radioQueue.length = 0;
     this.radioTimer = 0;
     this.$("#radio").classList.remove("show");
+    this.cancelThrow();
     for (const g of this.thrown) this.scene.remove(g.mesh);
     this.thrown.length = 0;
     this.battle.reset();
@@ -1107,8 +1108,8 @@ export class KaminoGame {
       if (event.code === "Digit2") this.switchWeapon("dc15s");
       if (event.code === "Digit3") this.switchWeapon("z6");
       if (event.code === "KeyR") this.reloadOrVent();
-      if (event.code === "KeyG") this.throwOrdnance("thermal");
-      if (event.code === "KeyQ") this.throwOrdnance("emp");
+      if (event.code === "KeyG" && !event.repeat) this.throwOrdnance("thermal");
+      if (event.code === "KeyQ" && !event.repeat) this.throwOrdnance("emp");
       if (event.code === "KeyF") this.useBactaStim();
       if (event.code === "KeyV") this.useVisorScan();
       if (event.code === "KeyE") this.toggleTurret();
@@ -1224,6 +1225,9 @@ export class KaminoGame {
     this.updateLighting();
 
     const spec = WEAPON_SPECS[this.activeWeapon];
+    // Sample the exact release pose even if a slow frame crosses the cue.
+    const elapsed = this.time - this.throwStart;
+    const throwing = sampleThrow(this.held ? Math.min(elapsed, RELEASE) : elapsed);
     this.viewmodel.root.visible = this.started && !this.dead && !this.interactive.mountedTurret;
     this.viewmodel.update(delta, {
       weapon: this.activeWeapon,
@@ -1234,7 +1238,7 @@ export class KaminoGame {
       grounded: this.grounded,
       crouch: this.crouch,
       reload: this.reloadStart >= 0 ? (this.time - this.reloadStart) / spec.reloadTime : null,
-      throwing: this.time - this.throwStart < .55 ? (this.time - this.throwStart) / .55 : null,
+      throwing,
       lookX: this.lookX,
       lookY: this.lookY,
       bob: this.bob,
@@ -1252,7 +1256,8 @@ export class KaminoGame {
     // Only the render pass leaves the helmet. Restore the original transform
     // before the next simulation tick or a mouse event can use it.
     this.eyePosition.copy(this.camera.position);
-    this.placeShoulderCamera(delta);
+    this.placeShoulderCamera(delta, throwing);
+    if (throwing && this.held) this.updateHeld(this.held, throwing, elapsed);
     this.updateHudFrame(delta);
     this.render();
     this.camera.position.copy(this.eyePosition);
@@ -1260,7 +1265,7 @@ export class KaminoGame {
     this.watchPerformance();
   }
 
-  private placeShoulderCamera(delta: number): void {
+  private placeShoulderCamera(delta: number, throwing: ThrowPose | null): void {
     if (this.trooper) this.trooper.root.visible = false;
     if (!this.shoulderView || !this.started || this.dead || this.ended || this.aiming ||
         this.ads > .05 || this.interactive.mountedTurret) return;
@@ -1290,11 +1295,18 @@ export class KaminoGame {
     rig.root.visible = true;
     rig.root.position.copy(this.feet);
     rig.root.rotation.y = this.camera.rotation.y + Math.PI;
+    // Pull the elbow back alongside the helmet in the full-body view.
+    const arm = throwing && {
+      reach: throwing.reach, windup: throwing.windup, swing: throwing.swing,
+      wrist: new THREE.Vector3(-.05 - .12 * throwing.windup, -.085 + .21 * throwing.windup, .085 + .39 * throwing.windup)
+        .add(throwing.center).applyQuaternion(this.camera.quaternion).add(this.eyePosition),
+    };
     rig.animate({
       delta: this.paused ? 0 : delta, phase: this.bob, time: this.time, flinch: 0,
       stride: Math.min(1.85, Math.hypot(this.velocity.x, this.velocity.z) / 3),
       crouch: this.crouch, aimPitch: -this.camera.rotation.x,
       firing: this.lastPoseShot !== this.shotsFired,
+      throwing: arm,
     });
     this.lastPoseShot = this.shotsFired;
     this.viewmodel.root.visible = false;
@@ -1334,6 +1346,7 @@ export class KaminoGame {
     (this.grade.uniforms.uLowHealth as THREE.IUniform).value = this.dead ? 1 : THREE.MathUtils.clamp((40 - this.health) / 40, 0, 1);
     this.camera.updateMatrixWorld();
     const hidden = [this.viewmodel.root, ...this.env.reflectionHidden];
+    if (this.held?.mesh.parent === this.camera) hidden.push(this.held.mesh);
     this.envProbe.update(this.renderDelta, this.camera.position, () => {
       this.probeVisibility = hidden.map((object) => object.visible);
       hidden.forEach((object) => object.visible = false);
@@ -1430,6 +1443,7 @@ export class KaminoGame {
   }
 
   private toggleTurret(): void {
+    if (this.time - this.throwStart < THROW_DURATION) return;
     if (this.interactive.mountedTurret) {
       const turret = this.interactive.dismount();
       if (turret) {
@@ -1605,8 +1619,9 @@ export class KaminoGame {
     const nav = this.world.nav;
     const wantCrouch = this.keys.has("KeyC");
     this.crouch = THREE.MathUtils.lerp(this.crouch, wantCrouch ? 1 : 0, Math.min(1, delta * 10));
-    this.ads = THREE.MathUtils.lerp(this.ads, this.aiming && !this.isSprinting() && this.swapTimer <= 0 ? 1 : 0, Math.min(1, delta * 12));
-    const scoping = spec.hasScope && this.aiming && this.ads > .85 && this.reloadStart < 0 && this.time - this.throwStart > .55;
+    const canAim = this.aiming && !this.isSprinting() && this.swapTimer <= 0 && this.time - this.throwStart >= THROW_DURATION;
+    this.ads = THREE.MathUtils.lerp(this.ads, canAim ? 1 : 0, Math.min(1, delta * 12));
+    const scoping = spec.hasScope && canAim && this.ads > .85 && this.reloadStart < 0;
     this.scope = THREE.MathUtils.lerp(this.scope, scoping ? 1 : 0, Math.min(1, delta * 16));
     if (this.scope < .005) this.scope = 0;
 
@@ -1693,7 +1708,7 @@ export class KaminoGame {
   }
 
   private tryFire(): void {
-    if (!this.running) return;
+    if (!this.running || this.time - this.throwStart < THROW_DURATION) return;
     if (this.interactive.mountedTurret) {
       this.shootTurret();
       return;
@@ -1863,30 +1878,53 @@ export class KaminoGame {
       this.empPoppers--;
     }
     this.throwStart = this.time;
+    this.held = createThrowProp(kind);
+    this.updateHud();
+  }
+
+  private cancelThrow(): void {
+    this.held?.mesh.removeFromParent();
+    this.held = null;
+    this.throwStart = -10;
+  }
+
+  private updateHeld(held: HeldProp, pose: ThrowPose, elapsed: number): void {
+    const group = held.mesh;
+    group.visible = pose.drawn;
+    group.position.copy(pose.center);
+    group.rotation.set(.24 * pose.windup - .5 * pose.swing, 0, .18 - .48 * pose.windup);
+    const carrying = elapsed + 1e-6 < RELEASE || !this.running;
+    const hand = this.trooper?.root.visible && this.trooper.leftHand;
+    setPropDistance(held, carrying && !hand);
+    if (carrying) {
+      if (hand) {
+        // Use the solved wrist even when a crouch limits its reach.
+        if (group.parent !== this.scene) this.scene.add(group);
+        hand.getWorldPosition(group.position);
+        group.position.add(new THREE.Vector3(.05, .085, -.085).applyQuaternion(this.camera.quaternion));
+        group.quaternion.premultiply(this.camera.quaternion);
+      } else if (group.parent !== this.camera) this.camera.add(group);
+      return;
+    }
+
+    // Hand off this same mesh to the simulation. The fuse starts here.
+    this.held = null;
     this.audio.ui("throw");
-
-    const group = new THREE.Group();
-    const isEmp = kind === "emp";
-    const shell = new THREE.Mesh(
-      isEmp ? new THREE.CylinderGeometry(.045, .045, .14, 12) : new THREE.SphereGeometry(.07, 16, 12),
-      new THREE.MeshStandardMaterial({ color: isEmp ? 0x90a8b8 : 0xa9b2b8, metalness: .9, roughness: .25 }),
-    );
-    const band = new THREE.Mesh(
-      new THREE.TorusGeometry(isEmp ? .048 : .071, .012, 6, 20),
-      new THREE.MeshStandardMaterial({ color: isEmp ? 0x051c28 : 0x220303, emissive: isEmp ? 0x46d8ff : 0xff2a10, emissiveIntensity: 6.5 }),
-    );
-    band.rotation.x = Math.PI / 2;
-    group.add(shell, band);
-    shell.castShadow = true;
-
+    const isEmp = held.kind === "emp";
+    group.quaternion.premultiply(this.camera.quaternion);
+    group.position.applyQuaternion(this.camera.quaternion);
+    const reach = group.position.length();
+    this.raycaster.set(this.eyePosition, group.position.normalize());
+    this.raycaster.firstHitOnly = true;
+    this.raycaster.far = reach + .075;
+    const wall = this.raycaster.intersectObjects([...this.world.shootables, ...this.interactive.shootables], false)[0];
+    // Keep the release on the near side of cover if the glove clips the wall.
+    group.position.multiplyScalar(wall ? Math.max(0, wall.distance - .075) : reach).add(this.eyePosition);
     const direction = new THREE.Vector3();
     this.camera.getWorldDirection(direction);
-    const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
-    group.position.copy(this.camera.position).addScaledVector(direction, .4).addScaledVector(right, .2).add(new THREE.Vector3(0, -.15, 0));
     const velocity = direction.multiplyScalar(isEmp ? 16.5 : 15).add(new THREE.Vector3(0, 3.6, 0)).add(this.velocity.clone().setY(0));
-    this.scene.add(group);
-    this.thrown.push({ kind, mesh: group, light: band, velocity, fuse: isEmp ? 1.65 : 2.25, beep: 0 });
-    this.updateHud();
+    if (group.parent !== this.scene) this.scene.add(group);
+    this.thrown.push({ ...held, velocity, fuse: isEmp ? 1.65 : 2.25, beep: .15 });
   }
 
   private updateGrenades(delta: number): void {
@@ -1956,6 +1994,7 @@ export class KaminoGame {
   }
 
   private die(): void {
+    this.cancelThrow();
     if (this.interactive.mountedTurret) this.interactive.dismount();
     this.dead = true;
     this.player.alive = false;
@@ -2157,6 +2196,7 @@ export class KaminoGame {
 
   private finish(victory: boolean): void {
     if (this.ended) return;
+    this.cancelThrow();
     this.ended = true;
     this.controls.unlock();
     this.$("#hud").classList.add("hidden");

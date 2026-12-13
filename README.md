@@ -51,6 +51,7 @@ The shoulder view uses the same player position and aiming ray as the helmet vie
 | Right click | Aim down sights |
 | R | Reload |
 | G | Throw thermal detonator |
+| Q | Throw EMP popper |
 | Shift | Sprint |
 | Space | Jump |
 | C | Crouch |
