@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { buildRig, type ActorKind, type Rig } from "./actors";
 import type { BlasterVoice, GameAudio } from "./audio";
-import { ZONES, type SpawnDoor } from "./config";
+import { ZONES, type SpawnDoor, type SquadOrder } from "./config";
 import { BOLT_COLORS, Effects } from "./effects";
 import type { Navigation } from "./navigation";
 import type { CoverPoint, World } from "./world";
@@ -27,10 +27,41 @@ type Deployment = {
   preferSide: boolean;
 };
 
-const STATS: Record<ActorKind, { hp: number; walk: number; run: number; radius: number; burst: number; burstGap: number; cooldown: [number, number]; spread: number; damage: number; voice: BlasterVoice; boltSpeed: number }> = {
-  b1: { hp: 70, walk: 2.3, run: 4.2, radius: .34, burst: 3, burstGap: .2, cooldown: [1.6, 3], spread: 3.1, damage: 5.5, voice: "droid", boltSpeed: 70 },
-  b2: { hp: 320, walk: 1.9, run: 2.8, radius: .5, burst: 6, burstGap: .11, cooldown: [2.4, 3.4], spread: 3.4, damage: 5, voice: "super", boltSpeed: 75 },
-  clone: { hp: 120, walk: 3, run: 4.6, radius: .34, burst: 3, burstGap: .16, cooldown: [.9, 1.8], spread: 1.5, damage: 24, voice: "clone", boltSpeed: 95 },
+type ActorStat = {
+  hp: number;
+  shield: number;
+  walk: number;
+  run: number;
+  radius: number;
+  burst: number;
+  burstGap: number;
+  cooldown: [number, number];
+  spread: number;
+  damage: number;
+  voice: BlasterVoice;
+  boltSpeed: number;
+};
+
+const STATS: Record<ActorKind, ActorStat> = {
+  b1: { hp: 70, shield: 0, walk: 2.3, run: 4.2, radius: .34, burst: 3, burstGap: .2, cooldown: [1.6, 3], spread: 3.1, damage: 5.5, voice: "droid", boltSpeed: 70 },
+  b1_sniper: { hp: 65, shield: 0, walk: 2.1, run: 3.8, radius: .34, burst: 1, burstGap: .4, cooldown: [2.8, 4.1], spread: .8, damage: 22, voice: "sniper", boltSpeed: 128 },
+  b2: { hp: 310, shield: 0, walk: 1.9, run: 2.8, radius: .5, burst: 6, burstGap: .11, cooldown: [2.3, 3.3], spread: 3.3, damage: 5.2, voice: "super", boltSpeed: 76 },
+  aqua: { hp: 165, shield: 0, walk: 2.45, run: 3.8, radius: .42, burst: 4, burstGap: .14, cooldown: [1.7, 2.7], spread: 2.4, damage: 7.5, voice: "super", boltSpeed: 82 },
+  droideka: { hp: 125, shield: 240, walk: 1.4, run: 2.4, radius: .68, burst: 8, burstGap: .085, cooldown: [1.5, 2.4], spread: 2.4, damage: 5.2, voice: "droideka", boltSpeed: 88 },
+  bx_commando: { hp: 145, shield: 0, walk: 3.5, run: 5.8, radius: .36, burst: 4, burstGap: .12, cooldown: [1.1, 1.9], spread: 1.85, damage: 8.2, voice: "commando", boltSpeed: 96 },
+  b2_boss: { hp: 1750, shield: 0, walk: 1.75, run: 2.45, radius: .82, burst: 8, burstGap: .095, cooldown: [1.5, 2.2], spread: 2.7, damage: 6.5, voice: "boss", boltSpeed: 86 },
+  clone: { hp: 145, shield: 0, walk: 3.1, run: 4.8, radius: .34, burst: 3, burstGap: .15, cooldown: [.85, 1.65], spread: 1.4, damage: 24, voice: "clone", boltSpeed: 98 },
+};
+
+export const ACTOR_NAMES: Record<ActorKind, string> = {
+  b1: "B1 Battle Droid",
+  b1_sniper: "B1 Marksman",
+  b2: "B2 Super Battle Droid",
+  aqua: "AQ-Series Aqua Droid",
+  droideka: "Droideka Destroyer",
+  bx_commando: "BX Commando Droid",
+  b2_boss: "B2-HA Siege Commander",
+  clone: "Clone Trooper",
 };
 
 export class Actor implements Target {
@@ -39,6 +70,17 @@ export class Actor implements Target {
   readonly radius: number;
   height: number;
   hp: number;
+  readonly maxHp: number;
+  shield: number;
+  maxShield: number;
+  shieldRegenDelay = 0;
+  stunTimer = 0;
+  stunSparkTimer = 0;
+  sniperCharge = 0;
+  bossPhase: 1 | 2 = 1;
+  rocketCooldown = 5.5;
+  strafeTimer = 1 + Math.random() * 2;
+  strafeDir = Math.random() < .5 ? 1 : -1;
   alive = true;
   state: ActorState = "hold";
   path: THREE.Vector2[] = [];
@@ -69,12 +111,16 @@ export class Actor implements Target {
     this.radius = STATS[kind].radius;
     this.height = rig.height;
     this.hp = STATS[kind].hp;
+    this.maxHp = STATS[kind].hp;
+    this.shield = STATS[kind].shield;
+    this.maxShield = STATS[kind].shield;
     this.zone = zone;
-    this.fireTimer = 1 + Math.random() * 2;
+    this.fireTimer = .8 + Math.random() * 1.8;
+    if (this.rig.shield) this.rig.shield.visible = this.shield > 0;
   }
 
   get isPlayer(): boolean { return false; }
-  get stats() { return STATS[this.kind]; }
+  get stats(): ActorStat { return STATS[this.kind]; }
 }
 
 type Bolt = {
@@ -88,33 +134,55 @@ type Bolt = {
   whizzed: boolean;
 };
 
+type Rocket = {
+  mesh: THREE.Group;
+  position: THREE.Vector3;
+  velocity: THREE.Vector3;
+  ttl: number;
+  smokeTimer: number;
+};
+
+export type DamageOptions = {
+  isEmp?: boolean;
+  shieldMult?: number;
+};
+
 export type BattleEvents = {
   droidKilled: (actor: Actor, byPlayer: boolean, headshot: boolean) => void;
   cloneKilled: (actor: Actor) => void;
   playerHit: (damage: number, from: THREE.Vector3) => void;
   nearMiss: (position: THREE.Vector3) => void;
-  droidHitByPlayer: (actor: Actor, headshot: boolean) => void;
+  droidHitByPlayer: (actor: Actor, headshot: boolean, shieldHit: boolean) => void;
+  bossPhase2?: (boss: Actor) => void;
+  extraShootables?: () => THREE.Mesh[];
+  propHitByBolt?: (mesh: THREE.Object3D, point: THREE.Vector3, damage: number) => void;
 };
 
 const raycaster = new THREE.Raycaster();
 raycaster.firstHitOnly = true;
 
-/** Droid and clone AI, projectile blaster bolts, damage and deaths. */
+/** Droid and clone AI, projectile blaster bolts, concussion rockets, shields, EMP, squad commands, damage and deaths. */
 export class Battle {
   readonly actors: Actor[] = [];
   readonly targetMeshes: THREE.Mesh[] = [];
   private readonly bolts: Bolt[] = [];
+  private readonly rockets: Rocket[] = [];
   private readonly boltPools: Record<Team, THREE.Mesh[]> = { republic: [], separatist: [] };
-  // Keep the coloured light close to the bolt. A broad additive capsule turns into a soft
-  // smear once bloom is applied, especially against the pale storm sky.
   private readonly boltGeometry = new THREE.CapsuleGeometry(.024, 1.5, 4, 8).rotateX(Math.PI / 2);
   private readonly innerGlowGeometry = new THREE.CapsuleGeometry(.058, 1.62, 4, 8).rotateX(Math.PI / 2);
   private readonly outerGlowGeometry = new THREE.CapsuleGeometry(.105, 1.82, 4, 10).rotateX(Math.PI / 2);
   private readonly boltMaterials: Record<Team, { core: THREE.MeshBasicMaterial; inner: THREE.MeshBasicMaterial; outer: THREE.MeshBasicMaterial }>;
+  private readonly rocketBodyMat = new THREE.MeshStandardMaterial({ color: 0x262a2e, metalness: .8, roughness: .35 });
+  private readonly rocketFlameMat = new THREE.MeshBasicMaterial({ color: new THREE.Color(8, 3.4, .8), toneMapped: false });
   private readonly nav: Navigation;
   private readonly tmp = new THREE.Vector3();
   private cloneVariant = 0;
   difficulty = 1;
+
+  // Squad Tactical Command State
+  squadOrder: SquadOrder = "follow";
+  squadOrderPoint: THREE.Vector2 | null = null;
+  squadFocus: Actor | null = null;
 
   constructor(
     private readonly scene: THREE.Scene,
@@ -142,7 +210,11 @@ export class Battle {
     };
   }
 
-  /** A thin, bright core keeps the bolt readable; two restrained coloured layers sell its energy. */
+  private allShootables(): THREE.Mesh[] {
+    const extra = this.events.extraShootables?.();
+    return extra && extra.length ? [...this.world.shootables, ...extra] : this.world.shootables;
+  }
+
   private boltMesh(team: Team): THREE.Mesh {
     const pooled = this.boltPools[team].pop();
     if (pooled) return pooled;
@@ -153,6 +225,88 @@ export class Battle {
     outer.renderOrder = 5;
     mesh.add(inner, outer);
     return mesh;
+  }
+
+  // ------------------------------------------------------------- reset & squad orders
+
+  /** Clear all actors, bolts, rockets, and squad orders for instant in-memory restarts/checkpoints. */
+  reset(): void {
+    for (const actor of this.actors) {
+      if (actor.cover) actor.cover.taken = false;
+      this.scene.remove(actor.rig.root);
+    }
+    this.actors.length = 0;
+    this.targetMeshes.length = 0;
+    for (const bolt of this.bolts) {
+      this.scene.remove(bolt.mesh);
+      this.boltPools[bolt.team].push(bolt.mesh);
+    }
+    this.bolts.length = 0;
+    for (const rocket of this.rockets) {
+      this.scene.remove(rocket.mesh);
+    }
+    this.rockets.length = 0;
+    this.squadOrder = "follow";
+    this.squadOrderPoint = null;
+    this.squadFocus = null;
+  }
+
+  setSquadOrder(order: SquadOrder, point: THREE.Vector2 | null, focus: Actor | null): void {
+    this.squadOrder = order;
+    this.squadOrderPoint = point ? point.clone() : null;
+    this.squadFocus = focus && focus.alive ? focus : null;
+
+    const living = this.actors.filter((a) => a.alive && a.team === "republic");
+    living.forEach((clone, idx) => {
+      clone.aggressive = order === "assault";
+      if (order === "follow") {
+        if (clone.cover) { clone.cover.taken = false; clone.cover = null; }
+        const angle = (idx / Math.max(1, living.length)) * Math.PI * 2;
+        const goal = new THREE.Vector2(
+          this.player.position.x + Math.cos(angle) * 3.2,
+          this.player.position.z + Math.sin(angle) * 3.2,
+        );
+        this.routeActorToPoint(clone, goal);
+      } else if (order === "hold" && point) {
+        const z = this.nav.zoneAt(point.x, point.y);
+        const targetZone = z >= 0 ? z : clone.zone;
+        const covers = this.world.allyCover[targetZone];
+        const nearCover = this.freeCoverNear(covers, point, 10);
+        if (clone.cover) clone.cover.taken = false;
+        if (nearCover) {
+          nearCover.taken = true;
+          clone.cover = nearCover;
+          this.routeActorToPoint(clone, nearCover.position);
+        } else {
+          clone.cover = null;
+          const angle = (idx / Math.max(1, living.length)) * Math.PI * 2;
+          this.routeActorToPoint(clone, new THREE.Vector2(point.x + Math.cos(angle) * 2.6, point.y + Math.sin(angle) * 2.6));
+        }
+      } else if (order === "assault" && point) {
+        if (clone.cover) { clone.cover.taken = false; clone.cover = null; }
+        const angle = (idx / Math.max(1, living.length)) * Math.PI * 2;
+        const offset = new THREE.Vector2(Math.cos(angle) * 3.5, Math.sin(angle) * 3.5);
+        this.routeActorToPoint(clone, point.clone().add(offset));
+        if (this.squadFocus) clone.target = this.squadFocus;
+      }
+    });
+  }
+
+  private routeActorToPoint(actor: Actor, goal: THREE.Vector2): void {
+    const here = new THREE.Vector2(actor.position.x, actor.position.z);
+    const fromZone = Math.max(0, this.nav.zoneAt(here.x, here.y));
+    const toZone = this.nav.zoneAt(goal.x, goal.y);
+    const destZone = toZone >= 0 ? toZone : fromZone;
+    actor.path = fromZone === destZone ? [goal.clone()] : [...this.nav.route(fromZone, destZone, here, false), goal.clone()];
+    actor.zone = destZone;
+    actor.state = "path";
+    actor.bestDistance = Infinity;
+    actor.stuckTimer = 0;
+  }
+
+  /** Return the living B2-HA Siege Commander boss if one is currently on the battlefield. */
+  activeBoss(): Actor | null {
+    return this.actors.find((a) => a.alive && a.kind === "b2_boss") ?? null;
   }
 
   // ------------------------------------------------------------- spawning
@@ -174,11 +328,14 @@ export class Battle {
 
   /** Place a droid directly in cover (dug-in defenders). */
   deployDefender(kind: ActorKind, zone: number): Actor | null {
-    const cover = this.freeCover(this.world.enemyCover[zone], null);
-    const point = cover?.position ?? this.randomPointInZone(zone, -1);
+    const cover = kind === "b2_boss" ? null : this.freeCover(this.world.enemyCover[zone], null);
+    const point = kind === "b2_boss"
+      ? new THREE.Vector2(ZONES[zone].center.x, ZONES[zone].center.y - (ZONES[zone].room ? 18 : 6))
+      : cover?.position ?? this.randomPointInZone(zone, -1);
     const actor = this.spawn(kind, point, zone);
     if (cover) { cover.taken = true; actor.cover = cover; }
-    actor.state = kind === "b2" ? "advance" : "hold";
+    actor.aggressive = kind === "b2" || kind === "aqua" || kind === "bx_commando" || kind === "b2_boss";
+    actor.state = actor.aggressive ? "advance" : "hold";
     return actor;
   }
 
@@ -186,8 +343,8 @@ export class Battle {
   deployReinforcement(kind: ActorKind, from: THREE.Vector2, fromZone: number, zone: number): Actor {
     const actor = this.spawn(kind, from, fromZone);
     this.sendTo(actor, zone, this.world.enemyCover[zone], Math.random() < .5);
-    actor.aggressive = kind === "b2" || Math.random() < .2;
-    if (Math.random() < .3) this.audio.droidLine("roger", actor.position);
+    actor.aggressive = kind === "b2" || kind === "aqua" || kind === "bx_commando" || kind === "b2_boss" || Math.random() < .22;
+    if (Math.random() < .25) this.audio.droidLine("roger", actor.position);
     return actor;
   }
 
@@ -198,7 +355,6 @@ export class Battle {
     const lateral = (Math.random() - .5) * 1.2;
     start.x += lateral;
     exit.x += lateral * .45;
-    // Stagger a group back into the hold instead of stacking every droid in the doorway.
     start.z -= stagger * .85;
     return this.deployAlong(kind, start, exit, 3, zone);
   }
@@ -217,7 +373,7 @@ export class Battle {
     actor.zone = zone;
     actor.state = "deploy";
     actor.deployment = { start, exit, targetZone: zone, preferSide: Math.random() < .5 };
-    actor.aggressive = kind === "b2" || Math.random() < .2;
+    actor.aggressive = kind === "b2" || kind === "aqua" || kind === "bx_commando" || kind === "b2_boss" || Math.random() < .22;
     return actor;
   }
 
@@ -230,8 +386,12 @@ export class Battle {
 
   /** Order every living clone to cover positions in `zone`. */
   moveAllies(zone: number): void {
+    this.squadOrder = "follow";
+    this.squadOrderPoint = null;
+    this.squadFocus = null;
     for (const actor of this.actors) {
       if (!actor.alive || actor.team !== "republic") continue;
+      actor.aggressive = false;
       this.sendTo(actor, zone, this.world.allyCover[zone], false);
     }
   }
@@ -275,6 +435,14 @@ export class Battle {
     return free[Math.floor(Math.random() * free.length)];
   }
 
+  private freeCoverNear(covers: CoverPoint[], near: THREE.Vector2, maxRadius: number): CoverPoint | null {
+    const maxSq = maxRadius * maxRadius;
+    const free = covers.filter((c) => !c.taken && c.position.distanceToSquared(near) <= maxSq);
+    if (!free.length) return null;
+    free.sort((a, b) => a.position.distanceToSquared(near) - b.position.distanceToSquared(near));
+    return free[0];
+  }
+
   randomPointInZone(zone: number, side: number): THREE.Vector2 {
     const z = ZONES[zone];
     for (let i = 0; i < 30; i++) {
@@ -309,11 +477,11 @@ export class Battle {
     mesh.scale.set(1, 1, length);
     mesh.visible = true;
     this.scene.add(mesh);
-    this.bolts.push({ mesh, position: origin.clone(), velocity: direction.clone().multiplyScalar(speed), team, damage, ttl: 2.2, fromPlayer, whizzed: false });
+    this.bolts.push({ mesh, position: origin.clone(), velocity: direction.clone().multiplyScalar(speed), team, damage, ttl: 2.4, fromPlayer, whizzed: false });
   }
 
   /** Visual-only bolt for hitscan player shots. Travels from the muzzle to the hit point. */
-  tracer(origin: THREE.Vector3, end: THREE.Vector3, team: Team, speed = 240): void {
+  tracer(origin: THREE.Vector3, end: THREE.Vector3, team: Team, speed = 240, widthScale = 1): void {
     const direction = end.clone().sub(origin);
     const distance = direction.length();
     if (distance < .5) return;
@@ -321,17 +489,84 @@ export class Battle {
     const mesh = this.boltMesh(team);
     mesh.position.copy(origin);
     mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), direction);
-    mesh.scale.set(1, 1, 1.2);
+    mesh.scale.set(widthScale, widthScale, 1.25);
     mesh.visible = true;
     this.scene.add(mesh);
     this.bolts.push({ mesh, position: origin.clone(), velocity: direction.multiplyScalar(speed), team, damage: 0, ttl: distance / speed, fromPlayer: true, whizzed: true });
   }
 
-  damageActor(actor: Actor, amount: number, direction: THREE.Vector3, byPlayer: boolean, headshot: boolean): void {
+  private fireRocket(origin: THREE.Vector3, direction: THREE.Vector3): void {
+    const group = new THREE.Group();
+    const body = new THREE.Mesh(new THREE.CylinderGeometry(.04, .048, .36, 8).rotateX(Math.PI / 2), this.rocketBodyMat);
+    const flame = new THREE.Mesh(new THREE.ConeGeometry(.075, .28, 8).rotateX(-Math.PI / 2), this.rocketFlameMat);
+    flame.position.z = -.28;
+    group.add(body, flame);
+    group.position.copy(origin);
+    group.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), direction);
+    this.scene.add(group);
+    this.rockets.push({ mesh: group, position: origin.clone(), velocity: direction.clone().multiplyScalar(27), ttl: 4.5, smokeTimer: 0 });
+    this.audio.rocketLaunch(origin);
+    this.effects.flash(origin, 0xff7a28, 70, .14, 10);
+  }
+
+  damageActor(actor: Actor, amount: number, direction: THREE.Vector3, byPlayer: boolean, headshot: boolean, opts?: DamageOptions): void {
     if (!actor.alive) return;
-    actor.hp -= amount;
-    actor.flinch = 1;
-    if (byPlayer && actor.team === "separatist") this.events.droidHitByPlayer(actor, headshot);
+    const chest = actor.position.clone().setY(actor.position.y + actor.height * .62);
+    let remaining = amount;
+    let hitShield = false;
+
+    if (actor.shield > 0) {
+      hitShield = true;
+      const mult = opts?.isEmp ? 6 : (opts?.shieldMult ?? 1);
+      const shieldDmg = opts?.isEmp ? actor.shield + 40 : amount * mult;
+      actor.shield -= shieldDmg;
+      actor.shieldRegenDelay = opts?.isEmp ? 9.5 : 6.5;
+      if (actor.rig.shieldUniforms) actor.rig.shieldUniforms.uHit.value = 1;
+      this.effects.sparksAt(chest, direction.clone().negate(), BOLT_COLORS.blue, 14, 6);
+
+      if (actor.shield <= 0) {
+        const overflow = Math.max(0, -actor.shield / Math.max(1, mult));
+        actor.shield = 0;
+        if (actor.rig.shield) actor.rig.shield.visible = false;
+        this.audio.shieldBreak(chest);
+        this.effects.flash(chest, 0x52c8ff, 95, .22, 10);
+        this.effects.sparksAt(chest, new THREE.Vector3(0, 1, 0), BOLT_COLORS.blue, 28, 8);
+        remaining = overflow;
+      } else {
+        this.audio.shieldHit(chest);
+        remaining = 0;
+      }
+    }
+
+    if (opts?.isEmp && actor.team === "separatist") {
+      actor.stunTimer = Math.max(actor.stunTimer, actor.kind === "b2_boss" ? 1.8 : 3.4);
+      actor.sniperCharge = 0;
+      if (actor.rig.laserSight) actor.rig.laserSight.visible = false;
+    }
+
+    if (remaining > 0) {
+      actor.hp -= remaining;
+      actor.flinch = 1;
+    }
+
+    if (byPlayer && actor.team === "separatist") {
+      this.events.droidHitByPlayer(actor, headshot && !hitShield, hitShield);
+    }
+
+    // B2-HA Boss Phase 2 transition at 50% HP
+    if (actor.kind === "b2_boss" && actor.bossPhase === 1 && actor.hp > 0 && actor.hp <= actor.maxHp * .5) {
+      actor.bossPhase = 2;
+      actor.maxShield = 460;
+      actor.shield = 460;
+      actor.shieldRegenDelay = 8;
+      if (actor.rig.shield) actor.rig.shield.visible = true;
+      if (actor.rig.shieldUniforms) actor.rig.shieldUniforms.uHit.value = 1;
+      this.audio.empBlast(chest);
+      this.effects.flash(chest, 0x56d0ff, 140, .35, 14);
+      this.effects.addShake(.55);
+      this.events.bossPhase2?.(actor);
+    }
+
     if (actor.hp <= 0) this.kill(actor, direction, byPlayer, headshot, amount);
     else if (actor.state === "hold" && actor.team === "separatist" && Math.random() < .25) actor.peekTimer = 0;
   }
@@ -340,19 +575,30 @@ export class Battle {
     actor.alive = false;
     actor.state = "dead";
     if (actor.cover) actor.cover.taken = false;
+    if (actor.rig.laserSight) actor.rig.laserSight.visible = false;
+    if (actor.rig.shield) actor.rig.shield.visible = false;
+    if (this.squadFocus === actor) this.squadFocus = null;
+
     const chest = actor.position.clone().setY(actor.position.y + actor.height * .65);
+    const heavy = actor.kind === "b2" || actor.kind === "droideka" || actor.kind === "b2_boss" || actor.kind === "aqua";
     if (actor.team === "separatist") {
       for (const mesh of actor.rig.meshes) {
         const index = this.targetMeshes.indexOf(mesh);
         if (index >= 0) this.targetMeshes.splice(index, 1);
       }
-      this.effects.sparksAt(chest, new THREE.Vector3(0, 1, 0), new THREE.Color(5, 2.4, .8), actor.kind === "b2" ? 50 : 26, 6);
-      this.effects.flash(chest, 0xff9a40, actor.kind === "b2" ? 120 : 40, .25, 9);
-      this.effects.smoke(chest, .9, 2.2, 0x26292c, .7, .5);
-      if (actor.kind === "b2") this.effects.explosion(chest, .55);
-      this.effects.shatter(actor.rig.pieces(), direction.clone().setY(0).normalize(), Math.min(2.4, .8 + amount / 50));
+      this.effects.sparksAt(chest, new THREE.Vector3(0, 1, 0), new THREE.Color(5, 2.4, .8), actor.kind === "b2_boss" ? 90 : heavy ? 46 : 24, 6);
+      this.effects.flash(chest, 0xff9a40, actor.kind === "b2_boss" ? 220 : heavy ? 120 : 40, .28, 12);
+      this.effects.smoke(chest, 1.0, 2.4, 0x26292c, .7, .5);
+      if (actor.kind === "b2_boss") {
+        this.effects.explosion(chest, 1.35);
+        this.audio.explosion(chest, 1.4);
+        this.effects.addShake(1.1);
+      } else if (actor.kind === "b2" || actor.kind === "droideka") {
+        this.effects.explosion(chest, .55);
+      }
+      this.effects.shatter(actor.rig.pieces(), direction.clone().setY(0).normalize(), Math.min(2.6, .8 + amount / 50));
       this.scene.remove(actor.rig.root);
-      this.audio.droidBreak(chest, actor.kind === "b2");
+      this.audio.droidBreak(chest, heavy);
       this.events.droidKilled(actor, byPlayer, headshot);
       this.actors.splice(this.actors.indexOf(actor), 1);
     } else {
@@ -378,6 +624,23 @@ export class Battle {
     this.effects.addShake(THREE.MathUtils.clamp(1.4 - pd / 25, 0, 1.2));
   }
 
+  /** EMP "Droid Popper" detonation: collapses deflector shields, stuns droids, spares clones. */
+  empExplode(position: THREE.Vector3, radius: number, byPlayer: boolean): void {
+    this.effects.empShockwave(position, 1.05);
+    this.audio.empBlast(position);
+    for (const actor of this.actors.slice()) {
+      if (!actor.alive || actor.team !== "separatist") continue;
+      const center = actor.position.clone().setY(actor.position.y + actor.height * .5);
+      const distance = center.distanceTo(position);
+      if (distance > radius) continue;
+      const falloff = 1 - distance / radius;
+      const ionDamage = 90 * (.4 + .6 * falloff);
+      this.damageActor(actor, ionDamage, center.sub(position).normalize(), byPlayer, false, { isEmp: true });
+    }
+    const pd = this.player.position.distanceTo(position);
+    this.effects.addShake(THREE.MathUtils.clamp(.65 - pd / 28, 0, .6));
+  }
+
   // ------------------------------------------------------------- update
 
   update(delta: number, time: number): void {
@@ -387,6 +650,7 @@ export class Battle {
     }
     this.separate();
     this.updateBolts(delta);
+    this.updateRockets(delta);
   }
 
   private chooseTarget(actor: Actor): Target | null {
@@ -394,28 +658,73 @@ export class Battle {
     const consider = (candidate: Target, bias: number) => {
       if (!candidate.alive) return;
       const score = candidate.position.distanceTo(actor.position) * bias;
-      if (score < bestScore && score < 85) { bestScore = score; best = candidate; }
+      if (score < bestScore && score < 95) { bestScore = score; best = candidate; }
     };
     if (actor.team === "separatist") {
-      consider(this.player, .7);
+      consider(this.player, actor.kind === "b2_boss" || actor.kind === "bx_commando" ? .55 : .7);
       for (const other of this.actors) if (other.team === "republic" && other.alive) consider(other, 1 + Math.random() * .2);
     } else {
-      for (const other of this.actors) if (other.team === "separatist" && other.alive) consider(other, other.state === "retreat" ? 1.3 : 1);
+      for (const other of this.actors) {
+        if (other.team !== "separatist" || !other.alive) continue;
+        let bias = other.state === "retreat" ? 1.3 : 1;
+        if (this.squadFocus && other === this.squadFocus) bias *= .42;
+        if (other.kind === "b2_boss") bias *= .72;
+        consider(other, bias);
+      }
     }
     return best;
   }
 
   private think(actor: Actor, delta: number, time: number): void {
     const stats = actor.stats;
+
+    // Update shield shader & regeneration
+    if (actor.rig.shieldUniforms) {
+      actor.rig.shieldUniforms.uTime.value = time;
+      actor.rig.shieldUniforms.uHit.value = Math.max(0, actor.rig.shieldUniforms.uHit.value - delta * 4.5);
+    }
+    if (actor.maxShield > 0 && actor.shield < actor.maxShield && actor.stunTimer <= 0) {
+      actor.shieldRegenDelay = Math.max(0, actor.shieldRegenDelay - delta);
+      if (actor.shieldRegenDelay <= 0) {
+        actor.shield = Math.min(actor.maxShield, actor.shield + delta * 34);
+        if (actor.rig.shield && actor.shield > 30) actor.rig.shield.visible = true;
+      }
+    }
+
+    // EMP stun state: droid spasms with blue sparks and cannot move or fire
+    if (actor.stunTimer > 0) {
+      actor.stunTimer = Math.max(0, actor.stunTimer - delta);
+      actor.stunSparkTimer -= delta;
+      if (actor.stunSparkTimer <= 0) {
+        actor.stunSparkTimer = .14 + Math.random() * .16;
+        const chest = actor.position.clone().setY(actor.position.y + actor.height * .65);
+        this.effects.sparksAt(chest, new THREE.Vector3(0, 1, 0), BOLT_COLORS.blue, 6, 3.5);
+      }
+      if (actor.rig.laserSight) actor.rig.laserSight.visible = false;
+      actor.velocity.set(0, 0, 0);
+      actor.flinch = .55 + Math.sin(time * 36) * .45;
+      actor.rig.animate({ delta, time: time + actor.walkPhase, phase: actor.walkPhase, stride: 0, aimPitch: actor.aimPitch, crouch: actor.crouch, flinch: actor.flinch, firing: false });
+      return;
+    }
+
     actor.retargetTimer -= delta;
     if (actor.retargetTimer <= 0 || !actor.target?.alive) {
       actor.target = this.chooseTarget(actor);
-      actor.retargetTimer = 1 + Math.random();
+      actor.retargetTimer = .9 + Math.random() * .9;
     }
     const target = actor.target;
     let speed = 0;
     let moved = 0;
     let goal: THREE.Vector2 | null = null;
+
+    // Clones in "follow" order drift up to stay near the player when the player moves far away
+    if (actor.team === "republic" && this.squadOrder === "follow" && actor.state === "hold") {
+      const distToPlayer = Math.hypot(this.player.position.x - actor.position.x, this.player.position.z - actor.position.z);
+      if (distToPlayer > 14) {
+        const angle = (actor.walkPhase % (Math.PI * 2));
+        this.routeActorToPoint(actor, new THREE.Vector2(this.player.position.x + Math.cos(angle) * 4.5, this.player.position.z + Math.sin(angle) * 4.5));
+      }
+    }
 
     if (actor.state === "deploy" && actor.deployment) {
       const deployment = actor.deployment;
@@ -439,7 +748,7 @@ export class Battle {
       }
     } else if (actor.state === "path" || actor.state === "retreat") {
       goal = actor.path[0] ?? null;
-      if (goal && Math.hypot(goal.x - actor.position.x, goal.y - actor.position.z) < (actor.path.length > 1 ? 1.4 : .5)) {
+      if (goal && Math.hypot(goal.x - actor.position.x, goal.y - actor.position.z) < (actor.path.length > 1 ? 1.4 : .55)) {
         actor.path.shift();
         actor.bestDistance = Infinity;
         goal = actor.path[0] ?? null;
@@ -449,12 +758,26 @@ export class Battle {
       } else speed = actor.state === "retreat" ? stats.run * 1.1 : actor.team === "republic" ? stats.run : stats.walk * 1.25;
     } else if (actor.state === "advance" && target) {
       const d = target.position.distanceTo(actor.position);
-      if (d > (actor.kind === "b2" ? 9 : 14)) {
+      const minRange = actor.kind === "bx_commando" ? 6.5 : actor.kind === "b2_boss" ? 11 : actor.kind === "b2" ? 9 : 13;
+      if (actor.kind === "bx_commando") {
+        // BX Commando Droid flanks aggressively with sharp lateral strafing
+        actor.strafeTimer -= delta;
+        if (actor.strafeTimer <= 0) {
+          actor.strafeDir *= -1;
+          actor.strafeTimer = 1.2 + Math.random() * 1.5;
+        }
+        const toTarget = new THREE.Vector2(target.position.x - actor.position.x, target.position.z - actor.position.z);
+        const len = Math.max(.01, toTarget.length());
+        const forward = toTarget.clone().divideScalar(len);
+        const side = new THREE.Vector2(-forward.y, forward.x).multiplyScalar(actor.strafeDir);
+        const moveVec = forward.multiplyScalar(d > minRange ? 1 : -.2).addScaledVector(side, .85).normalize();
+        goal = new THREE.Vector2(actor.position.x + moveVec.x * 4, actor.position.z + moveVec.y * 4);
+        speed = stats.run * .85;
+      } else if (d > minRange) {
         goal = new THREE.Vector2(target.position.x, target.position.z);
-        speed = stats.walk;
+        speed = actor.kind === "b2_boss" && actor.bossPhase === 2 ? stats.run : stats.walk;
       }
     } else if (actor.state === "hold") {
-      // Peek out from cover sideways now and then, crouch when not shooting.
       actor.peekTimer -= delta;
       if (actor.peekTimer <= 0) {
         actor.peekOffset = actor.peekOffset === 0 ? (Math.random() < .5 ? -1 : 1) * (.8 + Math.random() * .6) : 0;
@@ -468,14 +791,14 @@ export class Battle {
       }
       if (actor.noSightTimer > 5) {
         actor.noSightTimer = 0;
-        if (actor.team === "separatist" && Math.random() < .5) actor.state = "advance";
-        else this.sendTo(actor, actor.zone, actor.team === "separatist" ? this.world.enemyCover[actor.zone] : this.world.allyCover[actor.zone], false);
+        if (actor.team === "separatist" && actor.kind !== "b1_sniper" && Math.random() < .5) actor.state = "advance";
+        else if (actor.team === "separatist") this.sendTo(actor, actor.zone, this.world.enemyCover[actor.zone], false);
       }
     }
 
     // Locomotion.
     if (actor.state === "deploy") {
-      // The scripted ramp walk above already supplied this frame's movement.
+      // Scripted ramp walk already moved the actor
     } else if (goal && speed > 0) {
       const dx = goal.x - actor.position.x, dz = goal.y - actor.position.z;
       const distance = Math.hypot(dx, dz);
@@ -484,16 +807,13 @@ export class Battle {
         const before = actor.position.clone();
         const startX = actor.position.x, startZ = actor.position.z;
         this.nav.move(actor.position, dx / distance * step, dz / distance * step, actor.radius);
-        // Barely sliding along an obstacle head-on counts as blocked.
         if (Math.hypot(actor.position.x - startX, actor.position.z - startZ) < step * .3) {
-          // Sidestep around whatever blocks the straight line, turning back only at a dead end.
           const sx = -dz / distance, sz = dx / distance;
           if (!this.nav.move(actor.position, sx * actor.sidestep * step, sz * actor.sidestep * step, actor.radius)) actor.sidestep *= -1;
         }
         moved = before.distanceTo(actor.position);
         actor.velocity.subVectors(actor.position, before).divideScalar(Math.max(delta, 1e-4));
       }
-      // Progress check: if the goal isn't getting closer, give up on this waypoint.
       if (distance < actor.bestDistance - .3) {
         actor.bestDistance = distance;
         actor.stuckTimer = 0;
@@ -507,6 +827,7 @@ export class Battle {
         }
       }
     } else actor.velocity.set(0, 0, 0);
+
     if (actor.state !== "deploy") {
       const ground = this.nav.supportAt(actor.position.x, actor.position.z, actor.radius * .6) ?? actor.position.y;
       actor.position.y = THREE.MathUtils.lerp(actor.position.y, ground, Math.min(1, delta * 12));
@@ -526,36 +847,69 @@ export class Battle {
     actor.rig.root.rotation.y = dampAngle(actor.rig.root.rotation.y, facing, delta * 8);
     actor.aimPitch = THREE.MathUtils.lerp(actor.aimPitch, aimPitch, Math.min(1, delta * 6));
 
-    // Shooting.
-    const canShoot = target && actor.state !== "deploy" && actor.state !== "retreat" && (actor.state !== "path" || actor.team === "republic" || actor.aggressive);
+    // Shooting & Special Weapons.
+    const canShoot = Boolean(target) && actor.state !== "deploy" && actor.state !== "retreat" && (actor.state !== "path" || actor.team === "republic" || actor.aggressive);
     actor.fireTimer -= delta;
     let firing = false;
+
+    // B2-HA Boss Concussion Wrist-Rocket Salvo
+    if (actor.kind === "b2_boss" && canShoot && target && actor.rig.rocketMuzzle) {
+      actor.rocketCooldown -= delta;
+      if (actor.rocketCooldown <= 0) {
+        const rm = actor.rig.rocketMuzzle.getWorldPosition(new THREE.Vector3());
+        const aim = target.position.clone().setY(target.position.y + target.height * .55);
+        if (aim.distanceTo(rm) < 75 && this.lineOfSight(rm, aim)) {
+          const dir = aim.sub(rm).normalize();
+          this.fireRocket(rm, dir);
+          actor.rocketCooldown = actor.bossPhase === 2 ? 4.6 : 6.4;
+        } else {
+          actor.rocketCooldown = 1.2;
+        }
+      }
+    }
+
+    // B1 Marksman Laser Sight Telegraph before firing
+    if (actor.kind === "b1_sniper" && actor.rig.laserSight) {
+      if (canShoot && target && actor.fireTimer <= .85) {
+        const muzzle = actor.rig.muzzle.getWorldPosition(new THREE.Vector3());
+        const aimPoint = target.position.clone().setY(target.position.y + target.height * .72);
+        const dist = aimPoint.distanceTo(muzzle);
+        if (dist < 90 && this.lineOfSight(muzzle, aimPoint)) {
+          actor.rig.laserSight.visible = true;
+          actor.rig.laserSight.scale.set(1, 1, Math.min(dist, 90));
+        } else {
+          actor.rig.laserSight.visible = false;
+        }
+      } else {
+        actor.rig.laserSight.visible = false;
+      }
+    }
+
     if (canShoot && actor.fireTimer <= 0 && target) {
       const muzzle = actor.rig.muzzle.getWorldPosition(new THREE.Vector3());
       const aimPoint = target.position.clone().setY(target.position.y + target.height * (.55 + Math.random() * .3));
       const flight = aimPoint.distanceTo(muzzle) / stats.boltSpeed;
-      aimPoint.addScaledVector(target.velocity, flight * (.4 + Math.random() * .5));
+      aimPoint.addScaledVector(target.velocity, flight * (.4 + Math.random() * .45));
       const distance = aimPoint.distanceTo(muzzle);
-      // Sight is checked from the eyes as well as the muzzle: a droid hugging a wall can poke its
-      // barrel through the plating, and a bolt from there would hit someone it cannot see.
       const eyes = actor.position.clone().setY(actor.position.y + actor.height * .85);
-      if (distance < 80 && this.lineOfSight(eyes, aimPoint) && this.lineOfSight(muzzle, aimPoint)) {
+      if (distance < 92 && this.lineOfSight(eyes, aimPoint) && this.lineOfSight(muzzle, aimPoint)) {
         actor.noSightTimer = 0;
         const direction = aimPoint.sub(muzzle).normalize();
-        const moving = target.velocity.lengthSq() > 4 ? 1.35 : 1;
-        // Droids get sloppier at range; on harder difficulties they get sharper rather than looser.
-        const range = 1 + Math.max(0, distance - 18) / 35;
-        const skill = actor.team === "separatist" ? 1 / this.difficulty : 1;
+        const moving = target.velocity.lengthSq() > 4 ? 1.32 : 1;
+        const range = 1 + Math.max(0, distance - 18) / 38;
+        const skill = actor.team === "separatist" ? 1 / this.difficulty : (this.squadOrder === "hold" ? .82 : 1);
         const spread = THREE.MathUtils.degToRad(stats.spread * moving * range * skill);
         jitter(direction, spread);
         const damage = stats.damage * (actor.team === "separatist" ? this.difficulty : 1);
-        this.fireBolt(muzzle, direction, actor.team, damage, stats.boltSpeed, false);
+        const boltLength = actor.kind === "b1_sniper" ? 1.9 : actor.kind === "b2_boss" ? 1.45 : 1;
+        this.fireBolt(muzzle, direction, actor.team, damage, stats.boltSpeed, false, boltLength);
         this.audio.blaster(stats.voice, muzzle);
-        this.effects.glow(muzzle, actor.team === "separatist" ? BOLT_COLORS.red.clone().multiplyScalar(.25) : BOLT_COLORS.blue.clone().multiplyScalar(.25), .5, .06);
+        this.effects.glow(muzzle, actor.team === "separatist" ? BOLT_COLORS.red.clone().multiplyScalar(.25) : BOLT_COLORS.blue.clone().multiplyScalar(.25), .55, .06);
         firing = true;
         if (actor.burstLeft <= 0) actor.burstLeft = stats.burst;
         actor.burstLeft--;
-        actor.fireTimer = actor.burstLeft > 0 ? stats.burstGap : THREE.MathUtils.randFloat(...stats.cooldown);
+        const cdScale = actor.team === "republic" && this.squadOrder === "hold" ? .85 : (actor.kind === "b2_boss" && actor.bossPhase === 2 ? .78 : 1);
+        actor.fireTimer = actor.burstLeft > 0 ? stats.burstGap : THREE.MathUtils.randFloat(...stats.cooldown) * cdScale;
       } else {
         actor.noSightTimer += .35;
         actor.fireTimer = .35;
@@ -566,9 +920,10 @@ export class Battle {
     const stride = THREE.MathUtils.clamp(moved / Math.max(delta, 1e-4) / 3, 0, 1.3);
     const lastStep = Math.floor(actor.walkPhase / Math.PI);
     actor.walkPhase += moved * 3.4;
-    // A footfall every half gait cycle; clones are drowned out by the player's own steps.
-    if (actor.team === "separatist" && Math.floor(actor.walkPhase / Math.PI) !== lastStep) this.audio.droidStep(actor.position, actor.kind === "b2");
-    const wantCrouch = actor.state === "hold" && actor.peekOffset === 0 && !firing && actor.kind !== "b2" && actor.fireTimer > .4 ? 1 : 0;
+    const heavyFoot = actor.kind === "b2" || actor.kind === "b2_boss" || actor.kind === "droideka" || actor.kind === "aqua";
+    if (actor.team === "separatist" && Math.floor(actor.walkPhase / Math.PI) !== lastStep) this.audio.droidStep(actor.position, heavyFoot);
+    const noCrouch = actor.kind === "b2" || actor.kind === "droideka" || actor.kind === "b2_boss";
+    const wantCrouch = actor.state === "hold" && actor.peekOffset === 0 && !firing && !noCrouch && actor.fireTimer > .4 ? 1 : 0;
     actor.crouch = THREE.MathUtils.lerp(actor.crouch, wantCrouch, Math.min(1, delta * 5));
     actor.height = actor.rig.height * (1 - actor.crouch * .3);
     actor.flinch = Math.max(0, actor.flinch - delta * 5);
@@ -584,7 +939,6 @@ export class Battle {
     }
   }
 
-  /** Keep actors from standing inside each other. */
   private separate(): void {
     const list = this.actors;
     for (let i = 0; i < list.length; i++) {
@@ -607,30 +961,77 @@ export class Battle {
   lineOfSight(from: THREE.Vector3, to: THREE.Vector3): boolean {
     const direction = to.clone().sub(from);
     const distance = direction.length();
+    if (distance < .01) return true;
     raycaster.set(from, direction.divideScalar(distance));
-    // Stop just short of the aim point (inside the target), not 60 cm short: anyone pressed against
-    // a wall must still be protected by it.
     raycaster.far = Math.max(0, distance - .12);
     return raycaster.intersectObjects(this.world.shootables, false).length === 0;
   }
 
+  private updateRockets(delta: number): void {
+    const shootables = this.allShootables();
+    for (let i = this.rockets.length - 1; i >= 0; i--) {
+      const r = this.rockets[i];
+      r.ttl -= delta;
+      const step = r.velocity.length() * delta;
+      const dir = r.velocity.clone().normalize();
+      raycaster.set(r.position, dir);
+      raycaster.far = step + .25;
+      const hit = raycaster.intersectObjects(shootables, false)[0];
+
+      let exploded = false;
+      if (hit) {
+        r.position.copy(hit.point);
+        exploded = true;
+      } else {
+        r.position.addScaledVector(r.velocity, delta);
+        r.mesh.position.copy(r.position);
+        const pCenter = this.player.position.clone().setY(this.player.position.y + 1);
+        if (this.player.alive && pCenter.distanceTo(r.position) < 1.35) exploded = true;
+        if (!exploded) {
+          for (const ally of this.actors) {
+            if (!ally.alive || ally.team !== "republic") continue;
+            if (ally.position.clone().setY(ally.position.y + 1).distanceTo(r.position) < 1.2) {
+              exploded = true;
+              break;
+            }
+          }
+        }
+      }
+
+      r.smokeTimer -= delta;
+      if (!exploded && r.smokeTimer <= 0) {
+        r.smokeTimer = .04;
+        this.effects.smoke(r.position.clone(), .32, .85, 0x3b4046, .5, .45);
+      }
+
+      if (exploded || r.ttl <= 0) {
+        if (exploded) this.explode(r.position.clone(), 5.4, 48 * this.difficulty, false);
+        this.scene.remove(r.mesh);
+        this.rockets.splice(i, 1);
+      }
+    }
+  }
+
   private updateBolts(delta: number): void {
+    const shootables = this.allShootables();
     for (let i = this.bolts.length - 1; i >= 0; i--) {
       const bolt = this.bolts[i];
       const step = bolt.velocity.length() * delta;
       const direction = this.tmp.copy(bolt.velocity).normalize();
-      let hitT = Math.min(1, bolt.ttl / delta);
+      let hitT = Math.min(1, bolt.ttl / Math.max(delta, 1e-4));
       let hitActor: Target | null = null;
       let hitNormal: THREE.Vector3 | null = null;
+      let hitObject: THREE.Object3D | null = null;
       let headshot = false;
 
       if (bolt.damage > 0) {
         raycaster.set(bolt.position, direction);
         raycaster.far = step;
-        const hit = raycaster.intersectObjects(this.world.shootables, false)[0];
+        const hit = raycaster.intersectObjects(shootables, false)[0];
         if (hit) {
           hitT = hit.distance / step;
           hitNormal = hit.face ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld) : direction.clone().negate();
+          hitObject = hit.object;
         }
         const candidates: Target[] = bolt.team === "separatist" ? [this.player, ...this.actors.filter((a) => a.team === "republic")] : this.actors.filter((a) => a.team === "separatist");
         for (const candidate of candidates) {
@@ -640,6 +1041,7 @@ export class Battle {
             hitT = t;
             hitActor = candidate;
             hitNormal = null;
+            hitObject = null;
             const y = bolt.position.y + bolt.velocity.y * delta * t;
             headshot = y > candidate.position.y + candidate.height * .82;
           }
@@ -672,8 +1074,12 @@ export class Battle {
           this.damageActor(actor, bolt.damage * (headshot ? 2 : 1), direction.clone(), false, headshot);
         }
       } else if (hitNormal) {
-        this.effects.impact(end, hitNormal, color, true);
-        if (Math.random() < .5) this.audio.impact(end);
+        if (hitObject && hitObject.userData.destructible && this.events.propHitByBolt) {
+          this.events.propHitByBolt(hitObject, end, bolt.damage);
+        } else {
+          this.effects.impact(end, hitNormal, color, true);
+          if (Math.random() < .5) this.audio.impact(end);
+        }
       }
       this.scene.remove(bolt.mesh);
       this.boltPools[bolt.team].push(bolt.mesh);
@@ -682,7 +1088,6 @@ export class Battle {
   }
 }
 
-/** Fraction of this frame's travel at which a bolt enters a target's vertical capsule, or null. */
 function capsuleHit(origin: THREE.Vector3, velocity: THREE.Vector3, delta: number, target: Target): number | null {
   const sx = velocity.x * delta, sz = velocity.z * delta;
   const ox = origin.x - target.position.x, oz = origin.z - target.position.z;

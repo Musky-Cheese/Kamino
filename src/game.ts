@@ -6,75 +6,73 @@ import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import type { ActorKind } from "./actors";
 import { GameAudio } from "./audio";
-import { Actor, Battle, type Target } from "./battle";
-import { BRIDGES, FACILITY_PHASE, PHASES, PLAYER_START, ZONES, type PhaseSpec, type Quality } from "./config";
+import { ACTOR_NAMES, Actor, Battle, type Target } from "./battle";
+import {
+  BRIDGES,
+  CHECKPOINTS,
+  FACILITY_PHASE,
+  PHASES,
+  PLAYER_START,
+  WAVE_ARENAS,
+  ZONES,
+  type GameMode,
+  type PhaseSpec,
+  type Quality,
+  type SquadOrder,
+  type WeaponId,
+} from "./config";
 import { BOLT_COLORS, Effects } from "./effects";
 import { Environment } from "./environment";
 import { Materials } from "./materials";
 import { WetReflections } from "./reflections";
 import { AmbientOcclusionPass, CompositePass, FlareVisibilityPass, HeatHazePass, ScenePass, VolumetricPass } from "./postfx";
 import { EnvironmentProbe } from "./envprobe";
+import { loadModels } from "./models";
+import { loadSurfaces } from "./surfaces";
+import { AirBattle, type Craft } from "./airbattle";
+import { STEP_HEIGHT } from "./navigation";
+import { Viewmodel, WEAPON_ORDER, WEAPON_SPECS } from "./weapon";
+import { World } from "./world";
+import { InteractiveWorld, type DestructibleProp, type PickupKind } from "./interactive";
+import { commendationRank, loadProgress, recordCampaignVictory, recordSectorCleared, recordWaveRun } from "./progress";
 
-/** In-scattering colours for the volumetric pass (artistic, HDR). */
 const FLOOD_HAZE = new THREE.Color(1, .86, .66).multiplyScalar(1.6);
 const SEARCH_HAZE = new THREE.Color(.8, .9, 1).multiplyScalar(5);
 const FIRE_HAZE = new THREE.Color(1, .42, .12).multiplyScalar(2.5);
 const LAMP_HAZE = new THREE.Color(1, .84, .6).multiplyScalar(.8);
-import { loadModels } from "./models";
-import { loadSurfaces } from "./surfaces";
-import { AirBattle, type Craft } from "./airbattle";
-/** Lens flare tints. */
 const FLOOD_FLARE = new THREE.Color(1, .88, .7);
 const SEARCH_FLARE = new THREE.Color(.85, .93, 1);
 const FIRE_FLARE = new THREE.Color(1, .5, .2);
 const LAMP_FLARE = new THREE.Color(1, .85, .62);
-/** Where the storm's key light sits between strikes. */
 const MOON_DIRECTION = new THREE.Vector3(-60, 90, 40).normalize();
 const MOON_COLOR = new THREE.Color(0xa9d2ff);
 const LIGHTNING_COLOR = new THREE.Color(0xdcebff);
-/** Hemisphere fill: storm sky over black water outside; indoors, lit walls and a pale floor bounce light back. */
 const OUTDOOR_SKY = new THREE.Color(0x7aa4bb);
 const OUTDOOR_GROUND = new THREE.Color(0x06090c);
 const INDOOR_SKY = new THREE.Color(0x9db3c0);
 const INDOOR_GROUND = new THREE.Color(0x3a4248);
-import { STEP_HEIGHT } from "./navigation";
-import { Viewmodel } from "./weapon";
-import { World } from "./world";
 
 const EYE_HEIGHT = 1.66;
 const CROUCH_EYE = 1.08;
 const PLAYER_RADIUS = .36;
-const MAGAZINE = 50;
-const FIRE_INTERVAL = .118;
-/** Field of view through the DC-15A scope (about 3.7x against the 74° hip view). */
 const SCOPE_FOV = 20;
-const RELOAD_TIME = 1.65;
 const MAX_GRENADES = 4;
+const MAX_EMPS = 3;
 const SQUAD_SIZE = 4;
-
-type FacilityStart = { phase: number; feet: [number, number]; allies: Array<[number, number]>; allyZone: number; copy: string };
-
-/** `?start=` shortcuts into the facility assault: its approach (`final`), the corridor, or the cloning hall. */
-const FACILITY_STARTS: Record<string, FacilityStart> = {
-  final: {
-    phase: FACILITY_PHASE, feet: [2, -120], allies: [[-1, -119], [5, -120], [-3, -123], [7, -124]], allyZone: 4,
-    copy: "Dorn is secure, but the surviving droids have pulled back into the Tipoca cloning facility. Join the squad at the entrance and clear it room by room.",
-  },
-  corridor: {
-    phase: FACILITY_PHASE + 1, feet: [2, -150], allies: [[-1, -149], [5, -150], [-2, -153], [6, -153]], allyZone: 4,
-    copy: "The lobby is taken. Droids are holding the security corridor behind the blast door.",
-  },
-  hall: {
-    phase: FACILITY_PHASE + 2, feet: [2, -186], allies: [[0, -183], [4, -183], [-1, -188], [5, -188]], allyZone: 5,
-    copy: "The corridor is clear. The last droids are dug in among the growth tanks of the cloning hall.",
-  },
-};
+const BACTA_COOLDOWN = 18;
+const SCAN_COOLDOWN = 16;
+const SCAN_DURATION = 5.2;
 
 type PhaseRuntime = {
   index: number;
   spec: PhaseSpec;
   spawned: number;
   supers: number;
+  snipers: number;
+  aquas: number;
+  droidekas: number;
+  commandos: number;
+  bossSpawned: boolean;
   killed: number;
   state: "fight" | "capture" | "secured";
   reinforceTimer: number;
@@ -82,7 +80,29 @@ type PhaseRuntime = {
   nextDeployed: boolean;
 };
 
-type Grenade = { mesh: THREE.Group; light: THREE.Mesh; velocity: THREE.Vector3; fuse: number; beep: number };
+type WaveRuntime = {
+  arenaIndex: number;
+  zone: number;
+  wave: number;
+  score: number;
+  quota: number;
+  spawned: number;
+  killed: number;
+  maxAlive: number;
+  spawnTimer: number;
+  breakTimer: number;
+  bossSpawned: boolean;
+  inBreak: boolean;
+};
+
+type Grenade = {
+  kind: "thermal" | "emp";
+  mesh: THREE.Group;
+  light: THREE.Mesh;
+  velocity: THREE.Vector3;
+  fuse: number;
+  beep: number;
+};
 
 const GRADE_SHADER = {
   uniforms: {
@@ -105,13 +125,10 @@ const GRADE_SHADER = {
     uniform float uTime, uDamage, uLowHealth, uFlash, uAds, uRain, uAspect, uScope;
     uniform vec2 uScopeShift;
     varying vec2 vUv;
-    // Scope eyepiece radius, in screen heights.
     const float SCOPE_R = .46;
     float hash(vec2 p) { return fract(sin(dot(p, vec2(12.9898, 78.233)) + uTime * 7.31) * 43758.5453); }
     float stable(vec2 p) { return fract(sin(dot(p, vec2(41.3, 289.1))) * 43758.5453); }
 
-    // Raindrops on the helmet visor: beads that appear, refract the view, and some that run down.
-    // Returns the uv offset (xy) and a rim highlight (z).
     vec3 visorRain(vec2 uv) {
       vec3 result = vec3(0.);
       for (int layer = 0; layer < 3; layer++) {
@@ -128,7 +145,6 @@ const GRADE_SHADER = {
         vec2 d = (f - center) * vec2(1., .85);
         float dist = length(d);
         float bead = smoothstep(radius, radius * .55, dist) * smoothstep(1., .75, life) * smoothstep(0., .05, life);
-        // Trail left by a running drop.
         float trail = runs * smoothstep(.035, 0., abs(f.x - center.x)) * step(center.y, f.y) * step(f.y, center.y + life * .9) * .35 * (1. - life);
         result.xy += -d / scale * bead * 1.4 + vec2(0., .003) * trail;
         result.z += bead * .15 + trail * .1;
@@ -139,11 +155,9 @@ const GRADE_SHADER = {
     void main() {
       vec3 rain = visorRain(vUv) * uRain;
       vec2 uv = vUv + rain.xy;
-      // Scope: aspect-corrected position; the eyepiece lags the reticle when you swing or breathe.
       vec2 sp = (vUv - .5) * vec2(uAspect, 1.);
       vec2 tube = sp - uScopeShift - vec2(sin(uTime * .9), sin(uTime * 1.6)) * .004 * uScope;
       float sr = length(tube) / SCOPE_R;
-      // Barrel distortion toward the rim of the lens.
       uv += (vUv - .5) * .07 * sr * sr * uScope;
       vec2 c = uv - .5;
       float r2 = dot(c, c);
@@ -154,7 +168,6 @@ const GRADE_SHADER = {
       col.b = texture2D(tDiffuse, uv - c * ca).b;
       col += rain.z * .025;
       float luma = dot(col, vec3(.299, .587, .114));
-      // Cool shadows, slightly warm highlights.
       col += vec3(-.006, .004, .014) * (1. - luma);
       col = mix(col, col * vec3(1.03, 1., .96), smoothstep(.4, .9, luma));
       float desat = uLowHealth * .55;
@@ -162,7 +175,6 @@ const GRADE_SHADER = {
       col += vec3(.55, .02, 0.) * uLowHealth * smoothstep(.12, .5, r2) * (.55 + .45 * sin(uTime * 7.));
       col *= 1. - smoothstep(.2, .8, r2) * (.36 + uAds * .25);
       if (uScope > .001) {
-        // The eyepiece closes in from the screen edges as the scope comes up to your eye.
         float radius = mix(1.25, SCOPE_R, smoothstep(0., 1., uScope));
         float d = length(tube);
         float lens = 1. - smoothstep(radius - .014 - fwidth(d), radius, d);
@@ -171,7 +183,6 @@ const GRADE_SHADER = {
         col += vec3(.06, .09, .11) * smoothstep(.012, 0., abs(d - radius + .01)) * uScope;
         col = mix(vec3(.004, .006, .008), col, mix(1., lens, smoothstep(0., .4, uScope)));
 
-        // Duplex reticle: thin cross with range ticks, heavy posts outside, lit centre dot.
         vec2 q = sp / SCOPE_R;
         float px = fwidth(q.x);
         float thin = px * .9;
@@ -199,7 +210,6 @@ const GRADE_SHADER = {
     }`,
 };
 
-/** Yield so the loading screen can repaint. Timer-based so it still progresses in a background tab. */
 const nextFrame = () => new Promise<void>((resolve) => setTimeout(resolve, 20));
 
 export class KaminoGame {
@@ -219,7 +229,6 @@ export class KaminoGame {
   private hazePass!: HeatHazePass;
   private flarePass!: FlareVisibilityPass;
   private grade!: ShaderPass;
-  /** Two shadow-casting spots that stand in for whichever floodlights are nearest the player. */
   private readonly shadowSpots: THREE.SpotLight[] = [];
   private readonly shadowedFloods: Array<THREE.SpotLight | null> = [null, null];
   private floodShadows = false;
@@ -233,16 +242,16 @@ export class KaminoGame {
   private readonly fog = new THREE.FogExp2(0x0b1b25, .0085);
   private readonly hemi = new THREE.HemisphereLight(OUTDOOR_SKY, OUTDOOR_GROUND, .55);
   private readonly moon = new THREE.DirectionalLight(0xa9d2ff, 1.35);
-  /** Soft fill carried behind the helmet, faded in indoors so nearby walls and droids keep their shape. */
   private readonly fill = new THREE.PointLight(0xd6e6ee, 0, 18, 1);
   private materials!: Materials;
   private world!: World;
   private env!: Environment;
   private effects!: Effects;
+  private interactive!: InteractiveWorld;
   private battle!: Battle;
   private air!: AirBattle;
 
-  // Player state.
+  // Player state
   private readonly feet = PLAYER_START.clone();
   private readonly velocity = new THREE.Vector3();
   private readonly player: Target = { position: this.feet, velocity: this.velocity, height: 1.78, radius: .4, alive: true, team: "republic", isPlayer: true };
@@ -250,20 +259,32 @@ export class KaminoGame {
   private crouch = 0;
   private health = 100;
   private lastHurt = -10;
-  private ammo = MAGAZINE;
+
+  // Multi-weapon & ordnance state
+  private activeWeapon: WeaponId = "dc15a";
+  private readonly ammoByWeapon: Record<WeaponId, number> = { dc15a: 50, dc15s: 36, z6: 100 };
+  private z6Heat = 0;
+  private z6Overheated = false;
+  private z6Venting = false;
+  private z6Spin = 0;
+  private z6WhirTimer = 0;
+  private swapTimer = 0;
   private reloadStart = -1;
   private nextShot = 0;
   private firing = false;
   private aiming = false;
   private ads = 0;
-  /** 0..1: eye to the scope. Follows ADS once the rifle is up. */
   private scope = 0;
   private readonly scopeSway = new THREE.Vector2();
   private bloomSpread = 0;
   private recoilPitch = 0;
   private grenades = 3;
+  private empPoppers = 2;
   private readonly thrown: Grenade[] = [];
   private throwStart = -10;
+  private bactaReadyAt = 0;
+  private scanReadyAt = 0;
+  private scanActiveUntil = 0;
   private bob = 0;
   private lastStep = 0;
   private lookX = 0;
@@ -272,12 +293,18 @@ export class KaminoGame {
   private missionTime = 0;
   private dead = false;
   private deathTime = 0;
+  private contextLost = false;
 
-  // Mission state.
+  // Mission / mode state
+  private mode: GameMode = "campaign";
+  private selectedSector = 0;
+  private selectedArena = 0;
+  private lastCheckpointPhase = 0;
   private started = false;
   private ended = false;
   private paused = false;
   private phase!: PhaseRuntime;
+  private waveState: WaveRuntime | null = null;
   private front = 0;
   private kills = 0;
   private headshots = 0;
@@ -287,8 +314,6 @@ export class KaminoGame {
   private quality: Quality;
   private readonly launchParams = new URLSearchParams(location.search);
   private testMode = this.launchParams.has("test");
-  private readonly facilityStart: FacilityStart | undefined = FACILITY_STARTS[this.launchParams.get("start") ?? ""];
-  /** 0 in the open, 1 under a roof (eased): dries the visor, dims the storm, muffles the rain. */
   private indoor = 0;
   private indoorSent = -1;
   private radioQueue: Array<{ from: string; text: string }> = [];
@@ -299,11 +324,11 @@ export class KaminoGame {
   private readonly scheduled: Array<{ at: number; task: () => void }> = [];
   private ambientTimer = 1.5;
   private readonly perf = { frames: 0, elapsed: 0, checked: false, last: -1 };
+  private radarCtx!: CanvasRenderingContext2D;
 
   private readonly $ = <T extends HTMLElement>(selector: string) => document.querySelector<T>(selector)!;
 
   constructor(private readonly root: HTMLElement) {
-    // Default to High; the performance watchdog steps down once if the machine struggles.
     this.quality = (localStorage.getItem("kamino.quality") as Quality | null) ?? "high";
     this.renderer = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance", stencil: false });
     this.renderer.setSize(innerWidth, innerHeight);
@@ -315,6 +340,20 @@ export class KaminoGame {
     this.root.prepend(this.renderer.domElement);
     this.controls = new PointerLockControls(this.camera, this.renderer.domElement);
     this.camera.rotation.order = "YXZ";
+
+    this.renderer.domElement.addEventListener("webglcontextlost", (event) => {
+      event.preventDefault();
+      this.contextLost = true;
+    });
+    this.renderer.domElement.addEventListener("webglcontextrestored", () => {
+      this.contextLost = false;
+    });
+
+    // Optional URL shortcut (?start=final|corridor|hall)
+    const startParam = this.launchParams.get("start");
+    if (startParam === "final") this.selectedSector = FACILITY_PHASE;
+    else if (startParam === "corridor") this.selectedSector = FACILITY_PHASE + 1;
+    else if (startParam === "hall") this.selectedSector = FACILITY_PHASE + 2;
   }
 
   async initialize(): Promise<void> {
@@ -324,7 +363,6 @@ export class KaminoGame {
       await nextFrame();
     };
     await progress(.02, "Requisitioning gunships…");
-    // Models and surface textures stream in parallel; the bar tracks both (models dominate the bytes).
     let modelsDone = 0, surfacesDone = 0;
     const bar = () => { this.$("#load-bar").style.width = `${(.02 + modelsDone * .22 + surfacesDone * .06) * 100}%`; };
     const [, surfaces] = await Promise.all([
@@ -341,19 +379,32 @@ export class KaminoGame {
     await progress(.35, "Raising Tipoca City…");
     this.world = new World(this.scene, this.materials);
     this.world.build();
-    await progress(.6, "Summoning the storm…");
+    await progress(.58, "Summoning the storm…");
     this.env = new Environment(this.scene, (x, z) => this.world.nav.groundAt(x, z), this.world.nav.roofs);
     this.scene.environment = this.env.createEnvironmentMap(this.renderer);
     this.scene.environmentIntensity = .65;
     this.env.onThunder = (distance, strength) => this.audio.thunder(distance, strength);
     this.buildLighting();
     this.effects = new Effects(this.scene, this.world.nav);
+    this.interactive = new InteractiveWorld(this.scene, this.world.nav, this.effects, this.audio, {
+      canisterExplode: (pos) => this.battle.explode(pos, 7.2, 240, true),
+      pickupCollected: (kind) => this.onPickupCollected(kind),
+    });
     this.battle = new Battle(this.scene, this.world, this.effects, this.audio, this.player, {
       droidKilled: (actor, byPlayer, headshot) => this.onDroidKilled(actor, byPlayer, headshot),
       cloneKilled: () => this.onCloneKilled(),
       playerHit: (damage, from) => this.hurt(damage, from),
       nearMiss: (position) => { this.effects.addShake(.08); this.audio.whizz(position); },
-      droidHitByPlayer: () => undefined,
+      droidHitByPlayer: (_actor, headshot, shieldHit) => {
+        if (shieldHit) this.hitMarker("shield");
+        else if (headshot) this.hitMarker("head");
+      },
+      bossPhase2: (boss) => this.onBossPhase2(boss),
+      extraShootables: () => this.interactive.shootables,
+      propHitByBolt: (mesh, point, damage) => {
+        const prop = mesh.userData.destructible as DestructibleProp | undefined;
+        if (prop) this.interactive.damageProp(prop, damage, point, false);
+      },
     });
     this.air = new AirBattle(this.scene, this.materials, this.world, this.battle, this.effects, this.audio, {
       shotDown: (craft, byPlayer) => this.onCraftDown(craft, byPlayer),
@@ -363,19 +414,23 @@ export class KaminoGame {
         if (onDeck && this.running && this.indoor < .5 && position.distanceTo(this.feet) < 7) this.hurt(45, position);
       },
     });
-    await progress(.75, "Deploying the clone army…");
+    await progress(.74, "Deploying the clone army…");
     this.camera.add(this.viewmodel.root);
     this.fill.position.set(0, .7, 1.3);
     this.camera.add(this.fill);
     this.scene.add(this.camera);
     this.camera.position.copy(this.feet).setY(this.feet.y + EYE_HEIGHT);
     this.camera.lookAt(0, 1.5, 30);
-    this.setupMission();
+
+    const radarCanvas = this.$<HTMLCanvasElement>("#radar");
+    this.radarCtx = radarCanvas.getContext("2d")!;
+
     await progress(.88, "Compiling shaders…");
     this.envProbe = new EnvironmentProbe(this.renderer, this.scene);
     this.createPostProcessing();
     this.applyQuality(this.quality);
     this.renderer.compile(this.scene, this.camera);
+    this.populateMenuSelectors();
     this.bindEvents();
     this.buildFrontHud();
     this.updateHud();
@@ -383,12 +438,210 @@ export class KaminoGame {
     this.renderer.setAnimationLoop(() => this.frame());
     this.$("#loading").classList.add("fade");
     setTimeout(() => this.$("#loading").classList.add("hidden"), 700);
-    if (this.testMode) this.start();
+    if (this.testMode) this.deployMission();
     else this.$("#menu").classList.remove("hidden");
     (window as unknown as { kamino: unknown }).kamino = this;
   }
 
-  // ------------------------------------------------------------------ setup
+  // ------------------------------------------------------------------ menu & setup
+
+  private populateMenuSelectors(): void {
+    const progress = loadProgress();
+    const sectorSelect = this.$<HTMLSelectElement>("#sector-select");
+    sectorSelect.innerHTML = CHECKPOINTS.map((cp) => {
+      const done = progress.completedSectors.includes(cp.phase) ? " · CLEARED" : "";
+      return `<option value="${cp.phase}">${cp.label}${done}</option>`;
+    }).join("");
+    sectorSelect.value = String(this.selectedSector);
+
+    const arenaSelect = this.$<HTMLSelectElement>("#arena-select");
+    arenaSelect.innerHTML = WAVE_ARENAS.map((arena, idx) => `<option value="${idx}">${arena.name}</option>`).join("");
+    arenaSelect.value = String(this.selectedArena);
+    this.refreshMenuBriefing();
+  }
+
+  private refreshMenuBriefing(): void {
+    const progress = loadProgress();
+    const isCampaign = this.mode === "campaign";
+    this.$("#mode-campaign").classList.toggle("active", isCampaign);
+    this.$("#mode-campaign").setAttribute("aria-selected", String(isCampaign));
+    this.$("#mode-waves").classList.toggle("active", !isCampaign);
+    this.$("#mode-waves").setAttribute("aria-selected", String(!isCampaign));
+    this.$("#sector-wrap").classList.toggle("hidden", !isCampaign);
+    this.$("#arena-wrap").classList.toggle("hidden", isCampaign);
+
+    if (isCampaign) {
+      const cp = CHECKPOINTS[this.selectedSector] ?? CHECKPOINTS[0];
+      this.$("#menu-copy").textContent = cp.copy;
+      this.$("#start").textContent = cp.phase === 0 ? "Deploy to Tipoca City" : `Deploy · Sector ${ZONES[PHASES[cp.phase].enemyZone].id}`;
+      this.$("#menu-record").textContent = `Campaign Victories: ${progress.campaignWins} · Sectors Cleared: ${progress.completedSectors.length}/${PHASES.length} · Total Droids Destroyed: ${progress.totalDroidKills}`;
+    } else {
+      const arena = WAVE_ARENAS[this.selectedArena] ?? WAVE_ARENAS[0];
+      this.$("#menu-copy").textContent = arena.description;
+      this.$("#start").textContent = `Defend ${arena.name}`;
+      const bestW = progress.bestWave[arena.id] ?? 0;
+      const bestS = progress.bestScore[arena.id] ?? 0;
+      this.$("#menu-record").textContent = bestW > 0
+        ? `Best Stand (${arena.name}): Wave ${bestW} · Score ${bestS.toLocaleString()}`
+        : `No recorded defense at ${arena.name} yet · Survive escalating CIS waves`;
+    }
+  }
+
+  private clearDynamicMissionState(): void {
+    this.scheduled.length = 0;
+    this.radioQueue.length = 0;
+    this.radioTimer = 0;
+    this.$("#radio").classList.remove("show");
+    for (const g of this.thrown) this.scene.remove(g.mesh);
+    this.thrown.length = 0;
+    this.battle.reset();
+    this.world.resetDoors();
+    this.world.resetCoverAndMarkers();
+    this.interactive.reset();
+
+    // Reset player vitals & full Clone arsenal
+    this.health = 100;
+    this.lastHurt = -10;
+    this.lowHealthWarned = false;
+    this.dead = false;
+    this.deathTime = 0;
+    this.player.alive = true;
+    this.velocity.set(0, 0, 0);
+    this.grounded = true;
+    this.crouch = 0;
+    this.firing = false;
+    this.aiming = false;
+    this.ads = 0;
+    this.scope = 0;
+    this.bloomSpread = 0;
+    this.recoilPitch = 0;
+    this.activeWeapon = "dc15a";
+    this.viewmodel.setWeapon("dc15a");
+    this.ammoByWeapon.dc15a = WEAPON_SPECS.dc15a.magazine;
+    this.ammoByWeapon.dc15s = WEAPON_SPECS.dc15s.magazine;
+    this.ammoByWeapon.z6 = WEAPON_SPECS.z6.magazine;
+    this.z6Heat = 0;
+    this.z6Overheated = false;
+    this.z6Venting = false;
+    this.z6Spin = 0;
+    this.swapTimer = 0;
+    this.reloadStart = -1;
+    this.grenades = 3;
+    this.empPoppers = 2;
+    this.bactaReadyAt = 0;
+    this.scanReadyAt = 0;
+    this.scanActiveUntil = 0;
+    this.$("#scan-tags").innerHTML = "";
+    this.$("#boss-bar").classList.add("hidden");
+    this.$("#interact-prompt").classList.add("hidden");
+    this.camera.rotation.z = 0;
+    this.camera.fov = 74;
+    this.camera.updateProjectionMatrix();
+  }
+
+  private deployMission(checkpointOverride?: number): void {
+    if (!this.testMode) this.audio.init();
+    this.battle.difficulty = Number(this.$<HTMLSelectElement>("#difficulty").value);
+    this.clearDynamicMissionState();
+
+    this.ended = false;
+    this.started = true;
+    this.kills = 0;
+    this.headshots = 0;
+    this.shotsFired = 0;
+    this.shotsHit = 0;
+    this.alliesLost = 0;
+    this.missionTime = 0;
+    this.$("#result").classList.add("hidden");
+    this.$("#pause").classList.add("hidden");
+
+    if (this.mode === "campaign") {
+      const startPhase = checkpointOverride ?? this.selectedSector;
+      this.lastCheckpointPhase = startPhase;
+      this.waveState = null;
+      this.$("#front").classList.remove("hidden");
+      this.$("#wave-strip").classList.add("hidden");
+      this.setupCampaignAtPhase(startPhase);
+    } else {
+      this.$("#front").classList.add("hidden");
+      this.$("#wave-strip").classList.remove("hidden");
+      this.setupWaveDefense(this.selectedArena);
+    }
+
+    this.updateHud();
+    if (this.testMode) {
+      this.$("#menu").classList.add("hidden");
+      this.$("#hud").classList.remove("hidden");
+      this.paused = false;
+      return;
+    }
+    this.$("#menu").classList.add("hidden");
+    this.$("#hud").classList.remove("hidden");
+    if (!this.controls.isLocked) this.paused = true;
+    this.controls.lock();
+  }
+
+  private setupCampaignAtPhase(phaseIndex: number): void {
+    const cp = CHECKPOINTS[phaseIndex] ?? CHECKPOINTS[0];
+    const enemyZone = PHASES[phaseIndex].enemyZone;
+    // Open facility doors for earlier sectors if starting inside the facility
+    for (let z = PHASES[FACILITY_PHASE].enemyZone; z < enemyZone; z++) this.world.openDoor(z, true);
+    const [fx, fz] = cp.feet;
+    this.feet.set(fx, this.world.nav.heightAt(fx, fz) ?? 0, fz);
+    cp.allies.forEach(([x, z]) => this.battle.spawnClone(new THREE.Vector2(x, z), cp.allyZone));
+    this.front = Math.max(0, enemyZone - 1);
+    this.startPhase(phaseIndex);
+    this.placePlayerCamera(ZONES[enemyZone].center);
+
+    if (phaseIndex === 0) {
+      this.radio("Command · Tipoca", "All units: Separatist droids have overrun Besh Junction. Push across the bridges and retake Tipoca City!");
+      this.radio("Sergeant", "Switch weapons with 1-3, pop Droideka shields with EMP (Q), and direct our squad with Z, X, or B.");
+      this.banner("The Battle of Kamino", "Retake Tipoca City");
+    } else if (phaseIndex === PHASES.length - 1) {
+      this.radio("Command · Tipoca", "A B2-HA Siege Commander has fortified the Cloning Hall. Protect the DNA chambers at all costs!");
+      this.banner("Cloning Hall Assault", "Defeat the Commander", true);
+    } else {
+      this.radio("Command · Tipoca", `Checkpoint active. Push forward and secure ${ZONES[enemyZone].name}.`);
+      this.banner("Sector Assault", ZONES[enemyZone].name);
+    }
+  }
+
+  private setupWaveDefense(arenaIndex: number): void {
+    const arena = WAVE_ARENAS[arenaIndex] ?? WAVE_ARENAS[0];
+    const [fx, fz] = arena.feet;
+    this.feet.set(fx, this.world.nav.heightAt(fx, fz) ?? 0, fz);
+    arena.allies.forEach(([x, z]) => this.battle.spawnClone(new THREE.Vector2(x, z), arena.zone));
+    this.waveState = {
+      arenaIndex,
+      zone: arena.zone,
+      wave: 0,
+      score: 0,
+      quota: 0,
+      spawned: 0,
+      killed: 0,
+      maxAlive: 8,
+      spawnTimer: 1.5,
+      breakTimer: 0,
+      bossSpawned: false,
+      inBreak: false,
+    };
+    this.placePlayerCamera(new THREE.Vector2(ZONES[arena.zone].center.x, ZONES[arena.zone].center.y - 12));
+    this.startNextWave();
+    this.radio("Command · Tipoca", `Hold ${arena.name} against incoming CIS landing waves. Use E-Web turrets and Bacta drops to survive.`);
+  }
+
+  private returnToMenu(): void {
+    this.ended = true;
+    this.started = false;
+    this.paused = false;
+    this.controls.unlock();
+    this.clearDynamicMissionState();
+    this.$("#hud").classList.add("hidden");
+    this.$("#pause").classList.add("hidden");
+    this.$("#result").classList.add("hidden");
+    this.populateMenuSelectors();
+    this.$("#menu").classList.remove("hidden");
+  }
 
   private buildLighting(): void {
     this.scene.add(this.hemi);
@@ -399,7 +652,6 @@ export class KaminoGame {
     const cam = this.moon.shadow.camera;
     cam.left = -48; cam.right = 48; cam.top = 48; cam.bottom = -48; cam.near = 10; cam.far = 260;
     this.scene.add(this.moon, this.moon.target);
-    // Floodlight shadows: the light count stays fixed, so no shader permutations appear mid-fight.
     for (let i = 0; i < 2; i++) {
       const spot = new THREE.SpotLight(0xffe4c0, 0, 60, .62, .85, 1.6);
       spot.castShadow = true;
@@ -415,10 +667,6 @@ export class KaminoGame {
     }
   }
 
-  /**
-   * Hand the two shadow-casting spots to the floodlights nearest the player (the originals go dark
-   * while a shadow spot stands in for them). Keeps the current pair while they stay among the nearest.
-   */
   private updateFloodShadows(): void {
     const floods = this.world.spotLights;
     const nearest = this.floodShadows
@@ -451,7 +699,6 @@ export class KaminoGame {
     });
   }
 
-  /** Floodlights, searchlights, fire, lamps and explosions that can flare the visor's lens. */
   private updateFlares(): void {
     const flares = this.flarePass;
     flares.sources.length = 0;
@@ -465,7 +712,6 @@ export class KaminoGame {
       if (distance > 140) continue;
       toEye.subVectors(eye, spot.position).normalize();
       beamDir.subVectors(spot.target.position, spot.position).normalize();
-      // Brightest looking straight up the beam; a faint glint from any angle (the lens glows).
       const cone = THREE.MathUtils.smoothstep(toEye.dot(beamDir), Math.cos(spot.angle * 1.5), Math.cos(spot.angle * .7));
       flares.sources.push({ position: spot.position, color: FLOOD_FLARE, intensity: falloff(distance, .08 + cone * 1.1), size: THREE.MathUtils.clamp(1.3 / distance, .014, .09), tolerance: 1.2 });
     }
@@ -493,7 +739,6 @@ export class KaminoGame {
 
   private createPostProcessing(): void {
     const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
-    // MSAA lives on the scene pass (which also captures depth); the ping-pong buffers don't need it.
     const target = new THREE.WebGLRenderTarget(size.x, size.y, { type: THREE.HalfFloatType });
     this.composer = new EffectComposer(this.renderer, target);
     this.scenePass = new ScenePass(this.scene, this.camera, this.quality === "low" ? 0 : 4);
@@ -508,12 +753,9 @@ export class KaminoGame {
     this.composer.addPass(this.hazePass);
     this.composer.addPass(this.flarePass);
     this.composer.addPass(this.compositePass);
-    // Heat sources: the burning wreck on the dome, plus explosions as they happen.
     const fire = this.world.crashFire.position;
     this.hazePass.spawn(fire.clone().add(new THREE.Vector3(0, -1.5, 0)), 9, 18, .9);
     this.effects.heat = (position, width, height, strength, life, rise) => { this.hazePass.spawn(position, width, height, strength, life, rise); };
-    // Very glossy wet metal under bright lights can overflow half floats; one Inf/NaN pixel would
-    // otherwise be smeared across the whole frame by bloom.
     this.composer.addPass(new ShaderPass({
       uniforms: { tDiffuse: { value: null } },
       vertexShader: GRADE_SHADER.vertexShader,
@@ -522,7 +764,6 @@ export class KaminoGame {
         varying vec2 vUv;
         void main() {
           vec4 c = texture2D(tDiffuse, vUv);
-          // isnan() can be compiled away on some drivers, so also test the bit pattern range.
           bool bad = any(isnan(c)) || any(isinf(c)) || !(c.r <= 65000. && c.g <= 65000. && c.b <= 65000.);
           if (bad) c = vec4(0., 0., 0., 1.);
           gl_FragColor = vec4(clamp(c.rgb, vec3(0.), vec3(40.)), c.a);
@@ -552,7 +793,6 @@ export class KaminoGame {
     this.flarePass.enabled = quality !== "low";
     this.compositePass.motionBlur = quality === "low" ? 0 : .55;
     this.floodShadows = quality === "high";
-    // Toggling castShadow changes the light setup and recompiles materials, so do it only on preset changes.
     for (const spot of this.shadowSpots) spot.castShadow = this.floodShadows;
     this.viewSize = { width: -1, height: -1 };
     this.syncSize();
@@ -566,38 +806,40 @@ export class KaminoGame {
     this.renderer.shadowMap.needsUpdate = true;
   }
 
-  private setupMission(): void {
-    const shortcut = this.facilityStart;
-    if (shortcut) {
-      // Put the squad partway through the assault, with every earlier sector secured and its door open.
-      const enemyZone = PHASES[shortcut.phase].enemyZone;
-      for (let zone = PHASES[FACILITY_PHASE].enemyZone; zone < enemyZone; zone++) this.world.openDoor(zone, true);
-      const [fx, fz] = shortcut.feet;
-      this.feet.set(fx, this.world.nav.heightAt(fx, fz) ?? 0, fz);
-      shortcut.allies.forEach(([x, z]) => this.battle.spawnClone(new THREE.Vector2(x, z), shortcut.allyZone));
-      if (shortcut.allyZone !== enemyZone) this.battle.moveAllies(enemyZone);
-      this.front = enemyZone - 1;
-      this.startPhase(shortcut.phase);
-      this.$("#menu .mission-copy").textContent = shortcut.copy;
-      this.$("#start").textContent = "Deploy to the facility";
-      return;
-    }
-    // Squad on Aurek pad.
-    const allyStarts = [[-2, 67], [2.5, 67.5], [-3.5, 71], [8.5, 68.5]];
-    allyStarts.forEach(([x, z]) => this.battle.spawnClone(new THREE.Vector2(x, z), 0));
-    this.front = 0;
-    this.startPhase(0);
-  }
+  // ------------------------------------------------------------------ campaign phase helpers
 
   private startPhase(index: number): void {
     const spec = PHASES[index];
     const already = this.battle.aliveCount("separatist", spec.enemyZone);
-    this.phase = { index, spec, spawned: already, supers: 0, killed: 0, state: "fight", reinforceTimer: 3, capture: 0, nextDeployed: false };
+    this.phase = {
+      index,
+      spec,
+      spawned: already,
+      supers: 0,
+      snipers: 0,
+      aquas: 0,
+      droidekas: 0,
+      commandos: 0,
+      bossSpawned: false,
+      killed: 0,
+      state: "fight",
+      reinforceTimer: 2.8,
+      capture: 0,
+      nextDeployed: false,
+    };
     for (let i = already; i < spec.initial; i++) this.deployDefender();
-    // Indoors there's no shooting across from the last room: the squad follows the player in.
+
+    // Cloning Hall final sector deploys the B2-HA Siege Commander on the raised control deck!
+    if (spec.boss && !this.phase.bossSpawned) {
+      this.phase.bossSpawned = true;
+      this.battle.deployDefender("b2_boss", spec.enemyZone);
+      this.phase.spawned++;
+      this.audio.ui("alert");
+    }
+
     if (ZONES[spec.enemyZone].room) {
-      this.schedule(7, () => {
-        if (this.phase.index !== index || this.phase.state !== "fight") return;
+      this.schedule(6.5, () => {
+        if (this.mode !== "campaign" || this.phase.index !== index || this.phase.state !== "fight") return;
         this.battle.moveAllies(spec.enemyZone);
         this.radio("Sergeant", "Squad, move up! Take cover inside.");
       });
@@ -606,55 +848,199 @@ export class KaminoGame {
     this.updateFrontHud();
   }
 
-  private nextKind(): ActorKind {
+  private nextCampaignKind(): ActorKind {
     const p = this.phase;
-    const remaining = p.spec.quota - p.spawned;
-    const supersLeft = p.spec.superDroids - p.supers;
-    if (supersLeft > 0 && p.spawned >= 2 && (Math.random() < supersLeft / Math.max(1, remaining) * 1.4 || remaining <= supersLeft)) {
-      p.supers++;
-      return "b2";
+    const remaining = Math.max(1, p.spec.quota - p.spawned);
+    const tryPick = (left: number, weight: number): boolean => left > 0 && (Math.random() < (left / remaining) * weight || remaining <= left);
+
+    if (p.spawned >= 2) {
+      if (tryPick(p.spec.droidekas - p.droidekas, 1.5)) { p.droidekas++; return "droideka"; }
+      if (tryPick(p.spec.commandos - p.commandos, 1.5)) { p.commandos++; return "bx_commando"; }
+      if (tryPick(p.spec.superDroids - p.supers, 1.4)) { p.supers++; return "b2"; }
+      if (tryPick(p.spec.aquaDroids - p.aquas, 1.35)) { p.aquas++; return "aqua"; }
+      if (tryPick(p.spec.snipers - p.snipers, 1.35)) { p.snipers++; return "b1_sniper"; }
     }
     return "b1";
   }
 
   private deployDefender(): void {
-    this.battle.deployDefender(this.nextKind(), this.phase.spec.enemyZone);
+    this.battle.deployDefender(this.nextCampaignKind(), this.phase.spec.enemyZone);
     this.phase.spawned++;
   }
 
-  private reinforce(): void {
+  private reinforceCampaign(): void {
     const zone = this.phase.spec.enemyZone;
-    let from: THREE.Vector2, fromZone: number;
+    const kind = this.nextCampaignKind();
     const doors = ZONES[zone].spawns;
     if (doors) {
-      this.battle.deployFromDoor(this.nextKind(), doors[Math.floor(Math.random() * doors.length)], zone);
+      this.battle.deployFromDoor(kind, doors[Math.floor(Math.random() * doors.length)], zone);
       this.phase.spawned++;
       return;
     }
     if (zone >= 2) {
-      this.battle.deployFromLander(this.nextKind(), zone);
+      this.battle.deployFromLander(kind, zone);
       this.phase.spawned++;
       return;
-    } else {
-      const bridge = BRIDGES.filter((b) => b.from === zone)[Math.floor(Math.random() * 2)];
-      const center = ZONES[zone + 1].center;
-      from = bridge.b.clone().lerp(center, .35);
-      fromZone = zone + 1;
     }
-    this.battle.deployReinforcement(this.nextKind(), from, fromZone, zone);
+    const bridge = BRIDGES.filter((b) => b.from === zone)[Math.floor(Math.random() * 2)];
+    const center = ZONES[zone + 1].center;
+    const from = bridge.b.clone().lerp(center, .35);
+    this.battle.deployReinforcement(kind, from, zone + 1, zone);
     this.phase.spawned++;
+  }
+
+  // ------------------------------------------------------------------ wave defense helpers
+
+  private startNextWave(): void {
+    const w = this.waveState;
+    if (!w) return;
+    w.wave++;
+    w.inBreak = false;
+    w.quota = 9 + w.wave * 4;
+    w.spawned = 0;
+    w.killed = 0;
+    w.maxAlive = Math.min(14, 6 + Math.floor(w.wave * 1.2));
+    w.spawnTimer = 1.0;
+    w.bossSpawned = false;
+
+    const isBossWave = w.wave % 5 === 0;
+    this.banner(isBossWave ? "Siege Boss Wave" : `Wave ${String(w.wave).padStart(2, "0")}`, isBossWave ? "B2-HA Commander Inbound" : "Separatist Assault", isBossWave);
+    this.audio.ui("alert");
+
+    if (isBossWave) {
+      this.radio("Command · Tipoca", `Wave ${w.wave}: Heavy B2-HA Siege Commander deploying! Concentrate fire and use EMP Droid Poppers!`);
+    } else if (w.wave === 3) {
+      this.radio("Sergeant", "Droidekas incoming! Use Q to pop their deflector shields or chew through them with the Z-6!");
+    } else if (w.wave === 4) {
+      this.radio("Sergeant", "Watch the flanks—BX Commando Droids are moving fast!");
+    }
+
+    // Immediate opening wave push
+    const initial = Math.min(w.quota, 4 + Math.min(4, w.wave));
+    for (let i = 0; i < initial; i++) this.spawnWaveDroid(i);
+    this.updateWaveHud();
+  }
+
+  private pickWaveKind(wave: number): ActorKind {
+    const r = Math.random();
+    if (wave >= 4 && r < .16) return "bx_commando";
+    if (wave >= 3 && r < .28) return "droideka";
+    if (wave >= 2 && r < .46) return "b2";
+    if (wave >= 2 && r < .64) return "aqua";
+    if (wave >= 1 && r < .78) return "b1_sniper";
+    return "b1";
+  }
+
+  private spawnWaveDroid(stagger = 0): void {
+    const w = this.waveState;
+    if (!w) return;
+    let kind: ActorKind = this.pickWaveKind(w.wave);
+    if (w.wave % 5 === 0 && !w.bossSpawned && w.spawned >= 3) {
+      w.bossSpawned = true;
+      kind = "b2_boss";
+    }
+    if (w.zone === 3) {
+      this.battle.deployFromLander(kind, 3, stagger);
+    } else {
+      // Cresh Plaza: attack from Dorn lander or Besh bridge approaches
+      if (Math.random() < .68) {
+        this.battle.deployFromLander(kind, 2, stagger);
+      } else {
+        const from = ZONES[1].center.clone().add(new THREE.Vector2((Math.random() - .5) * 8, -8));
+        this.battle.deployReinforcement(kind, from, 1, 2);
+      }
+    }
+    w.spawned++;
+  }
+
+  private updateWaveMode(delta: number): void {
+    const w = this.waveState;
+    if (!w) return;
+
+    if (w.inBreak) {
+      w.breakTimer -= delta;
+      this.$("#obj-kicker").textContent = `Wave ${String(w.wave).padStart(2, "0")} Cleared`;
+      this.$("#obj-title").textContent = `Next wave in ${Math.max(1, Math.ceil(w.breakTimer))}s`;
+      this.$("#obj-detail").textContent = "Resupply from Bacta & Tibanna drops";
+      if (w.breakTimer <= 0) this.startNextWave();
+      return;
+    }
+
+    const alive = this.battle.aliveCount("separatist");
+    w.spawnTimer -= delta;
+    if (w.spawned < w.quota && alive < w.maxAlive && w.spawnTimer <= 0) {
+      this.spawnWaveDroid();
+      w.spawnTimer = Math.max(.75, 2.2 - w.wave * .12);
+    }
+
+    if (w.spawned >= w.quota && alive === 0) {
+      // Wave cleared! Resupply & reinforce squad
+      w.inBreak = true;
+      w.breakTimer = 9;
+      w.score += 500 * w.wave;
+      this.health = Math.min(100, this.health + 40);
+      this.grenades = Math.min(MAX_GRENADES, this.grenades + 2);
+      this.empPoppers = Math.min(MAX_EMPS, this.empPoppers + 1);
+      this.audio.ui("secured");
+      this.banner(`Wave ${String(w.wave).padStart(2, "0")} Cleared`, "Resupply Inbound");
+      this.radio("Command · Tipoca", `Wave ${w.wave} repelled! Dropping Bacta canisters and Tibanna power cells on your position.`);
+
+      const center = ZONES[w.zone].center;
+      this.interactive.spawnPickup("bacta", new THREE.Vector3(center.x - 2.4, 0, center.y + 4));
+      this.interactive.spawnPickup("tibanna", new THREE.Vector3(center.x + 2.4, 0, center.y + 4));
+
+      const living = this.battle.aliveCount("republic");
+      for (let i = living; i < SQUAD_SIZE; i++) {
+        this.battle.spawnClone(center.clone().add(new THREE.Vector2((Math.random() - .5) * 8, 8)), w.zone);
+      }
+      this.updateHud();
+    }
+    this.updateWaveHud();
+  }
+
+  private updateWaveHud(): void {
+    const w = this.waveState;
+    if (!w) return;
+    const left = Math.max(0, w.quota - w.killed);
+    this.$("#wave-num").textContent = String(w.wave).padStart(2, "0");
+    this.$("#wave-left").textContent = String(left).padStart(2, "0");
+    this.$("#wave-score").textContent = String(w.score).padStart(4, "0");
+    if (!w.inBreak) {
+      const arena = WAVE_ARENAS[w.arenaIndex];
+      this.$("#obj-kicker").textContent = `Wave Defense · ${arena.name}`;
+      this.$("#obj-title").textContent = w.wave % 5 === 0 ? "Eliminate Siege Commander" : `Repel Wave ${w.wave}`;
+      this.$("#obj-detail").textContent = `${left} hostile${left === 1 ? "" : "s"} remaining`;
+    }
   }
 
   // ------------------------------------------------------------------ events
 
   private bindEvents(): void {
-    this.$("#start").addEventListener("click", () => {
-      this.battle.difficulty = Number(this.$<HTMLSelectElement>("#difficulty").value);
-      this.start();
+    this.$("#mode-campaign").addEventListener("click", () => {
+      this.mode = "campaign";
+      this.refreshMenuBriefing();
     });
+    this.$("#mode-waves").addEventListener("click", () => {
+      this.mode = "waves";
+      this.refreshMenuBriefing();
+    });
+    this.$("#sector-select").addEventListener("change", () => {
+      this.selectedSector = Number(this.$<HTMLSelectElement>("#sector-select").value);
+      this.refreshMenuBriefing();
+    });
+    this.$("#arena-select").addEventListener("change", () => {
+      this.selectedArena = Number(this.$<HTMLSelectElement>("#arena-select").value);
+      this.refreshMenuBriefing();
+    });
+
+    this.$("#start").addEventListener("click", () => this.deployMission());
     this.$("#resume").addEventListener("click", () => this.resume());
-    this.$("#restart").addEventListener("click", () => location.reload());
-    this.$("#restart-pause").addEventListener("click", () => location.reload());
+    this.$("#restart").addEventListener("click", () => this.deployMission(this.mode === "campaign" ? this.selectedSector : undefined));
+    this.$("#respawn-cp").addEventListener("click", () => this.deployMission(this.lastCheckpointPhase));
+    this.$("#restart-pause").addEventListener("click", () => this.deployMission(this.mode === "campaign" ? this.lastCheckpointPhase : undefined));
+    this.$("#menu-pause").addEventListener("click", () => this.returnToMenu());
+    this.$("#result-menu").addEventListener("click", () => this.returnToMenu());
+
     document.querySelectorAll<HTMLSelectElement>(".quality-select").forEach((select) => {
       select.addEventListener("change", () => this.applyQuality(select.value as Quality));
     });
@@ -678,7 +1064,6 @@ export class KaminoGame {
       this.$("#pause").classList.add("hidden");
       this.$("#menu").classList.add("hidden");
       this.$("#hud").classList.remove("hidden");
-      this.$("#start").textContent = "Deploy";
       this.$("#resume").textContent = "Resume";
     });
     this.controls.addEventListener("unlock", () => {
@@ -691,7 +1076,6 @@ export class KaminoGame {
       }
     });
     document.addEventListener("pointerlockerror", () => {
-      // Browsers refuse a re-lock for about a second after Escape; let the player simply try again.
       this.$("#start").textContent = "Click again to deploy";
       this.$("#resume").textContent = "Click again to resume";
     });
@@ -703,14 +1087,33 @@ export class KaminoGame {
       if (event.code === "Tab") event.preventDefault();
       this.keys.add(event.code);
       if (!this.running) return;
-      if (event.code === "KeyR") this.reload();
-      if (event.code === "KeyG") this.throwGrenade();
-      if (event.code === "Space") this.jump();
+      if (event.code === "Digit1") this.switchWeapon("dc15a");
+      if (event.code === "Digit2") this.switchWeapon("dc15s");
+      if (event.code === "Digit3") this.switchWeapon("z6");
+      if (event.code === "KeyR") this.reloadOrVent();
+      if (event.code === "KeyG") this.throwOrdnance("thermal");
+      if (event.code === "KeyQ") this.throwOrdnance("emp");
+      if (event.code === "KeyF") this.useBactaStim();
+      if (event.code === "KeyV") this.useVisorScan();
+      if (event.code === "KeyE") this.toggleTurret();
+      if (event.code === "KeyZ" || event.code === "F1") { event.preventDefault(); this.issueSquadOrder("follow"); }
+      if (event.code === "KeyX" || event.code === "F2") { event.preventDefault(); this.issueSquadOrder("hold"); }
+      if (event.code === "KeyB" || event.code === "F3") { event.preventDefault(); this.issueSquadOrder("assault"); }
+      if (event.code === "Space") {
+        if (this.interactive.mountedTurret) this.toggleTurret();
+        else this.jump();
+      }
     });
     addEventListener("keyup", (event) => this.keys.delete(event.code));
+    addEventListener("wheel", (event) => {
+      if (!this.running || this.interactive.mountedTurret) return;
+      const idx = WEAPON_ORDER.indexOf(this.activeWeapon);
+      const next = (idx + (event.deltaY > 0 ? 1 : -1) + WEAPON_ORDER.length) % WEAPON_ORDER.length;
+      this.switchWeapon(WEAPON_ORDER[next]);
+    }, { passive: true });
     addEventListener("mousedown", (event) => {
       if (!this.running) return;
-      if (event.button === 0) { this.firing = true; this.shoot(); }
+      if (event.button === 0) { this.firing = true; this.tryFire(); }
       if (event.button === 2) this.aiming = true;
     });
     addEventListener("mouseup", (event) => {
@@ -720,6 +1123,11 @@ export class KaminoGame {
     addEventListener("contextmenu", (event) => event.preventDefault());
     addEventListener("mousemove", (event) => {
       if (!this.controls.isLocked) return;
+      if (this.interactive.mountedTurret) {
+        const sens = Number(this.$<HTMLInputElement>("#sensitivity").value) * 0.0018;
+        this.interactive.aimMounted(event.movementX * sens, event.movementY * sens);
+        return;
+      }
       this.lookX += event.movementX;
       this.lookY += event.movementY;
     });
@@ -728,10 +1136,6 @@ export class KaminoGame {
 
   private viewSize = { width: -1, height: -1 };
 
-  /**
-   * Match the canvas to the window. Also polled every frame: a page opened in a background tab can
-   * start at 0×0 (NaN aspect, black screen) without ever receiving a resize event.
-   */
   private syncSize(): void {
     const width = Math.max(1, innerWidth), height = Math.max(1, innerHeight);
     if (width === this.viewSize.width && height === this.viewSize.height) return;
@@ -748,33 +1152,6 @@ export class KaminoGame {
     return this.started && !this.ended && !this.paused && !this.dead;
   }
 
-  private start(): void {
-    // Test mode (automation) stays silent; real players start audio with the Deploy click.
-    if (!this.testMode) this.audio.init();
-    if (!this.started) {
-      this.started = true;
-      this.placePlayerCamera();
-      if (this.facilityStart) {
-        this.radio("Command · Tipoca", "Dorn is secure. The remaining droids are entrenched inside the cloning facility.");
-        this.radio("Sergeant", "Inside it's close quarters, trooper. Clear it room by room.");
-      } else {
-        this.radio("Command · Tipoca", "All units: droids have overrun Besh Junction. Push across the bridges and drive them back!");
-        this.radio("Sergeant", "On me, trooper. Watch those bridges—there's no cover out there.");
-      }
-      this.radio("Sergeant", "Aim with right click, and crouch behind the barricades with C. Your armor recovers if you stay out of fire.");
-      this.banner(this.facilityStart ? "Facility assault" : "The Battle of Kamino", this.facilityStart ? "Take Tipoca" : "Push them back");
-    }
-    if (this.testMode) {
-      this.$("#menu").classList.add("hidden");
-      this.$("#hud").classList.remove("hidden");
-      return;
-    }
-    // Hold the simulation until pointer lock is actually granted (the "lock" event unpauses).
-    if (!this.controls.isLocked) this.paused = true;
-    this.controls.lock();
-  }
-
-  /** Slow flyover of Tipoca City behind the main menu. */
   private menuCamera(): void {
     const t = this.time * .025 + 1.9;
     this.camera.position.set(14 + Math.cos(t) * 62, 16 + Math.sin(this.time * .07) * 3, -12 + Math.sin(t) * 62);
@@ -782,11 +1159,9 @@ export class KaminoGame {
     this.viewmodel.root.visible = false;
   }
 
-  /** Put the camera back behind the trooper's eyes when the mission begins. */
-  private placePlayerCamera(): void {
+  private placePlayerCamera(lookTarget: THREE.Vector2): void {
     this.camera.position.copy(this.feet).setY(this.feet.y + EYE_HEIGHT);
-    const objective = ZONES[this.phase.spec.enemyZone].center;
-    this.camera.lookAt(objective.x, 1.5, objective.y);
+    this.camera.lookAt(lookTarget.x, 1.5, lookTarget.y);
     this.viewmodel.root.visible = true;
   }
 
@@ -798,12 +1173,12 @@ export class KaminoGame {
   // ------------------------------------------------------------------ main loop
 
   private frame(): void {
+    if (this.contextLost) return;
     this.syncSize();
     this.timer.update();
     const delta = Math.min(this.timer.getDelta(), .05);
     this.renderDelta = delta;
     const simulating = this.started && !this.ended && !this.paused;
-    // Game time stands still while paused so scheduled mission events wait too.
     if (simulating || !this.started) this.time += delta;
     if (simulating || !this.started) this.runScheduled();
 
@@ -811,13 +1186,18 @@ export class KaminoGame {
       this.missionTime += delta;
       this.updatePlayer(delta);
       this.battle.update(delta, this.time);
+      this.interactive.update(delta, this.time, this.feet, this.player.alive);
       this.updateGrenades(delta);
-      this.updatePhase(delta);
-      if (this.firing) this.shoot();
+      if (this.mode === "campaign") this.updatePhase(delta);
+      else this.updateWaveMode(delta);
+      if (this.firing) this.tryFire();
     } else if (this.dead) {
       this.updateDeath(delta);
       this.battle.update(delta, this.time);
-    } else if (!this.started) this.menuCamera();
+      this.interactive.update(delta, this.time, this.feet, false);
+    } else if (!this.started) {
+      this.menuCamera();
+    }
 
     this.world.update(delta, this.time);
     this.updateIndoor(delta);
@@ -825,18 +1205,26 @@ export class KaminoGame {
     this.env.update(delta, this.time, this.camera, this.fog);
     this.effects.update(delta, this.camera);
     this.updateLighting();
+
+    const spec = WEAPON_SPECS[this.activeWeapon];
+    this.viewmodel.root.visible = this.started && !this.dead && !this.interactive.mountedTurret;
     this.viewmodel.update(delta, {
+      weapon: this.activeWeapon,
       ads: this.ads,
       scope: this.scope,
       moving: this.velocity.lengthSq() > .5,
       sprinting: this.isSprinting(),
       grounded: this.grounded,
       crouch: this.crouch,
-      reload: this.reloadStart >= 0 ? (this.time - this.reloadStart) / RELOAD_TIME : null,
+      reload: this.reloadStart >= 0 ? (this.time - this.reloadStart) / spec.reloadTime : null,
       throwing: this.time - this.throwStart < .55 ? (this.time - this.throwStart) / .55 : null,
       lookX: this.lookX,
       lookY: this.lookY,
       bob: this.bob,
+      spin: this.z6Spin,
+      heat: this.z6Heat,
+      overheated: this.z6Overheated,
+      swap: this.swapTimer > 0 ? this.swapTimer / 0.34 : 0,
     });
     const sway = new THREE.Vector2(THREE.MathUtils.clamp(-this.lookX * .0011, -.05, .05), THREE.MathUtils.clamp(this.lookY * .0011, -.05, .05));
     this.scopeSway.lerp(sway.multiplyScalar(this.scope), Math.min(1, delta * 9));
@@ -849,7 +1237,6 @@ export class KaminoGame {
     this.watchPerformance();
   }
 
-  /** Ease toward indoors while the camera is under a roof. */
   private updateIndoor(delta: number): void {
     const eye = this.camera.position;
     const roof = this.world.nav.roofAt(eye.x, eye.z);
@@ -900,7 +1287,6 @@ export class KaminoGame {
     this.camera.quaternion.copy(saved);
   }
 
-  /** Feed the volumetric pass: floodlights, gunship searchlights, the crash fire, lamps and live flashes. */
   private updateVolumeLights(): void {
     const volume = this.volumePass;
     if (!volume.enabled) return;
@@ -934,21 +1320,16 @@ export class KaminoGame {
   }
 
   private updateLighting(): void {
-    // Indoors the storm only reaches in through windows and doorways.
     const flash = this.env.flash.strength * (1 - this.indoor * .8);
-    // Under a roof the fill comes from the room itself: a lifted shadow floor so walls, cover and droids
-    // read as shapes instead of silhouettes, while the strips and panels stay the bright accents.
     this.hemi.color.lerpColors(OUTDOOR_SKY, INDOOR_SKY, this.indoor);
     this.hemi.groundColor.lerpColors(OUTDOOR_GROUND, INDOOR_GROUND, this.indoor);
     this.hemi.intensity = THREE.MathUtils.lerp(.32, .55, this.indoor) + flash * 2.4;
     this.fill.intensity = 2 * this.indoor;
     this.moon.intensity = (1.1 + flash * 5) * (1 - this.indoor * .7);
     this.fog.color.setRGB(.024 + flash * .1, .058 + flash * .14, .082 + flash * .17);
-    // Keep the shadow frustum centred on the player, snapped to texels to avoid shimmering.
     const texel = 96 / this.moon.shadow.mapSize.x;
     const cx = Math.round(this.feet.x / texel) * texel, cz = Math.round(this.feet.z / texel) * texel;
     this.moon.target.position.set(cx, 0, cz);
-    // A strike becomes the key light: every shadow snaps toward the bolt and back as it dies.
     const lightning = flash > .14;
     const direction = lightning ? this.env.flash.direction.clone().setY(Math.max(.3, this.env.flash.direction.y)).normalize() : MOON_DIRECTION;
     this.moon.position.set(cx, 0, cz).addScaledVector(direction, 113);
@@ -956,23 +1337,216 @@ export class KaminoGame {
     this.updateFloodShadows();
   }
 
-  // ------------------------------------------------------------------ player
+  // ------------------------------------------------------------------ player, weapons & abilities
+
+  private switchWeapon(id: WeaponId): void {
+    if (this.activeWeapon === id || this.interactive.mountedTurret) return;
+    this.activeWeapon = id;
+    this.reloadStart = -1;
+    this.z6Venting = false;
+    this.z6Spin = 0;
+    this.swapTimer = 0.34;
+    this.scope = 0;
+    this.viewmodel.setWeapon(id);
+    this.syncViewmodelDisplay();
+    this.audio.weaponSwap();
+    this.updateHud();
+  }
+
+  private syncViewmodelDisplay(): void {
+    const spec = WEAPON_SPECS[this.activeWeapon];
+    if (spec.usesHeat) {
+      this.viewmodel.setAmmo(this.z6Heat * 100, 100, true, this.z6Overheated);
+    } else {
+      this.viewmodel.setAmmo(this.ammoByWeapon[this.activeWeapon], spec.magazine, false, false);
+    }
+  }
+
+  private toggleTurret(): void {
+    if (this.interactive.mountedTurret) {
+      const turret = this.interactive.dismount();
+      if (turret) {
+        // Place player cleanly just behind the tripod
+        const backX = turret.root.position.x - Math.sin(turret.yaw) * 1.15;
+        const backZ = turret.root.position.z - Math.cos(turret.yaw) * 1.15;
+        if (this.world.nav.canStand(backX, backZ, PLAYER_RADIUS, this.feet.y)) {
+          this.feet.x = backX;
+          this.feet.z = backZ;
+        }
+        this.camera.rotation.set(0, turret.yaw + Math.PI, 0, "YXZ");
+        this.camera.fov = 74;
+        this.camera.updateProjectionMatrix();
+        this.updateHud();
+      }
+      return;
+    }
+    const near = this.interactive.nearestTurret(this.feet);
+    if (!near) return;
+    this.reloadStart = -1;
+    this.aiming = false;
+    this.ads = 0;
+    this.scope = 0;
+    this.velocity.set(0, 0, 0);
+    this.interactive.mount(near);
+    this.updateHud();
+  }
+
+  private useBactaStim(): void {
+    if (this.time < this.bactaReadyAt || this.health >= 99) return;
+    this.bactaReadyAt = this.time + BACTA_COOLDOWN;
+    this.health = Math.min(100, this.health + 48);
+    this.lowHealthWarned = false;
+    this.audio.bacta();
+    const flash = this.$("#bacta-flash");
+    flash.classList.add("show");
+    requestAnimationFrame(() => setTimeout(() => flash.classList.remove("show"), 90));
+    this.updateHud();
+  }
+
+  private useVisorScan(): void {
+    if (this.time < this.scanReadyAt) return;
+    this.scanReadyAt = this.time + SCAN_COOLDOWN;
+    this.scanActiveUntil = this.time + SCAN_DURATION;
+    this.audio.visorScan();
+    this.updateHud();
+  }
+
+  private issueSquadOrder(order: SquadOrder): void {
+    this.audio.squadOrder();
+    let point: THREE.Vector2 | null = null;
+    let focus: Actor | null = null;
+
+    if (order === "follow") {
+      point = new THREE.Vector2(this.feet.x, this.feet.z);
+    } else {
+      this.battle.refreshHitboxes();
+      this.raycaster.setFromCamera(new THREE.Vector2(), this.camera);
+      this.raycaster.far = 120;
+      this.raycaster.firstHitOnly = true;
+      const hits = this.raycaster.intersectObjects([...this.battle.targetMeshes, ...this.world.shootables], false);
+      const hit = hits[0];
+      if (hit) {
+        const hitActor = hit.object.userData.actor as Actor | undefined;
+        if (hitActor && hitActor.alive && hitActor.team === "separatist") {
+          focus = hitActor;
+          point = new THREE.Vector2(hitActor.position.x, hitActor.position.z);
+        } else {
+          point = new THREE.Vector2(hit.point.x, hit.point.z);
+        }
+      } else {
+        const forward = new THREE.Vector3();
+        this.camera.getWorldDirection(forward);
+        point = new THREE.Vector2(this.feet.x + forward.x * 16, this.feet.z + forward.z * 16);
+      }
+    }
+
+    this.battle.setSquadOrder(order, point, focus);
+    if (point) this.interactive.showOrderMarker(point, order);
+
+    const lines: Record<SquadOrder, string> = {
+      follow: "Copy that—forming up on your flank!",
+      hold: "Digging in and covering that sector!",
+      assault: focus ? `Focus fire on that ${ACTOR_NAMES[focus.kind]}! Moving up!` : "Advancing on target! Laying down covering fire!",
+    };
+    this.radio("Sergeant", lines[order]);
+    this.updateHud();
+  }
+
+  private onPickupCollected(kind: PickupKind): void {
+    if (kind === "bacta") {
+      this.health = Math.min(100, this.health + 45);
+      this.bactaReadyAt = Math.min(this.bactaReadyAt, this.time);
+      this.lowHealthWarned = false;
+      this.killfeed("Bacta Canister · Armor & Stim restored", "ally");
+    } else {
+      const spec = WEAPON_SPECS[this.activeWeapon];
+      this.ammoByWeapon.dc15a = WEAPON_SPECS.dc15a.magazine;
+      this.ammoByWeapon.dc15s = WEAPON_SPECS.dc15s.magazine;
+      this.z6Heat = 0;
+      this.z6Overheated = false;
+      this.grenades = Math.min(MAX_GRENADES, this.grenades + 1);
+      this.empPoppers = Math.min(MAX_EMPS, this.empPoppers + 1);
+      if (spec.usesHeat) this.z6Venting = false;
+      this.syncViewmodelDisplay();
+      this.killfeed("Tibanna Cell · Power & Ordnance refilled", "ally");
+    }
+    this.updateHud();
+  }
 
   private isSprinting(): boolean {
+    if (this.interactive.mountedTurret) return false;
+    if (this.activeWeapon === "z6" && (this.firing || this.z6Spin > .2)) return false;
     return (this.keys.has("ShiftLeft") || this.keys.has("ShiftRight")) && this.keys.has("KeyW") && !this.aiming && this.crouch < .3 && this.reloadStart < 0;
   }
 
   private updatePlayer(delta: number): void {
+    this.swapTimer = Math.max(0, this.swapTimer - delta);
+
+    // Z-6 Rotary spin-up & heat management
+    const spec = WEAPON_SPECS[this.activeWeapon];
+    if (this.activeWeapon === "z6" && !this.interactive.mountedTurret) {
+      const wantSpin = (this.firing || this.aiming) && !this.z6Overheated && !this.z6Venting && this.swapTimer <= 0;
+      if (wantSpin) {
+        this.z6Spin = Math.min(1, this.z6Spin + delta / spec.spinUpTime);
+        this.z6WhirTimer -= delta;
+        if (this.z6WhirTimer <= 0) {
+          this.audio.rotaryWhir(this.z6Spin);
+          this.z6WhirTimer = .11;
+        }
+      } else {
+        this.z6Spin = Math.max(0, this.z6Spin - delta * 2.2);
+      }
+      if (!this.firing || this.z6Overheated || this.z6Venting) {
+        const rate = this.z6Venting ? spec.ventRate : spec.coolRate;
+        this.z6Heat = Math.max(0, this.z6Heat - delta * rate);
+        if (this.z6Heat <= 0.05) {
+          this.z6Venting = false;
+          this.z6Overheated = false;
+        }
+      }
+      this.syncViewmodelDisplay();
+    } else if (this.z6Heat > 0) {
+      this.z6Heat = Math.max(0, this.z6Heat - delta * 0.22);
+      if (this.z6Heat <= 0.05) this.z6Overheated = false;
+    }
+
+    // Mounted E-Web turret overrides locomotion
+    const mounted = this.interactive.mountedTurret;
+    if (mounted) {
+      this.velocity.set(0, 0, 0);
+      this.ads = THREE.MathUtils.lerp(this.ads, this.aiming ? .6 : 0, Math.min(1, delta * 10));
+      this.scope = 0;
+      const posePos = new THREE.Vector3();
+      const poseQuat = new THREE.Quaternion();
+      this.interactive.turretCameraPose(posePos, poseQuat);
+      this.camera.position.lerp(posePos, Math.min(1, delta * 20));
+      this.camera.quaternion.slerp(poseQuat, Math.min(1, delta * 22));
+      this.feet.set(mounted.root.position.x - Math.sin(mounted.yaw) * 0.72, mounted.root.position.y, mounted.root.position.z - Math.cos(mounted.yaw) * 0.72);
+      const targetFov = this.aiming ? 52 : 68;
+      if (Math.abs(this.camera.fov - targetFov) > .05) {
+        this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, delta * 12));
+        this.camera.updateProjectionMatrix();
+      }
+      if (this.health < 100 && this.time - this.lastHurt > 4.5) {
+        this.health = Math.min(100, this.health + delta * 15);
+        if (this.health > 40) this.lowHealthWarned = false;
+        this.updateHud();
+      }
+      return;
+    }
+
     const nav = this.world.nav;
-    // C only: Ctrl would turn Ctrl+W into "close tab" mid-fight.
     const wantCrouch = this.keys.has("KeyC");
     this.crouch = THREE.MathUtils.lerp(this.crouch, wantCrouch ? 1 : 0, Math.min(1, delta * 10));
-    this.ads = THREE.MathUtils.lerp(this.ads, this.aiming && !this.isSprinting() ? 1 : 0, Math.min(1, delta * 12));
-    const scoping = this.aiming && this.ads > .85 && this.reloadStart < 0 && this.time - this.throwStart > .55;
+    this.ads = THREE.MathUtils.lerp(this.ads, this.aiming && !this.isSprinting() && this.swapTimer <= 0 ? 1 : 0, Math.min(1, delta * 12));
+    const scoping = spec.hasScope && this.aiming && this.ads > .85 && this.reloadStart < 0 && this.time - this.throwStart > .55;
     this.scope = THREE.MathUtils.lerp(this.scope, scoping ? 1 : 0, Math.min(1, delta * 16));
     if (this.scope < .005) this.scope = 0;
+
     const sprint = this.isSprinting();
-    const speed = sprint ? 7.2 : this.crouch > .5 ? 2.4 : this.ads > .5 ? 2.9 : 4.6;
+    const baseSpeed = sprint ? 7.2 : this.crouch > .5 ? 2.45 : this.ads > .5 ? 3.0 : 4.65;
+    const weightMult = spec.moveMult * (this.firing ? spec.fireMoveMult : 1);
+    const speed = baseSpeed * weightMult;
 
     const forward = new THREE.Vector3();
     this.camera.getWorldDirection(forward);
@@ -1017,24 +1591,24 @@ export class KaminoGame {
     const bobY = this.grounded ? Math.abs(Math.sin(this.bob)) * .045 * Math.min(1, horizontal / 4.6) * (1 - this.ads * .7) : 0;
     this.camera.position.set(this.feet.x, this.feet.y + eye - bobY, this.feet.z);
 
-    const targetFov = THREE.MathUtils.lerp((sprint ? 80 : 74) * (1 - this.ads * .32), SCOPE_FOV, this.scope);
+    const hipFov = sprint ? 80 : 74;
+    const adsFov = spec.hasScope ? hipFov * .68 : spec.adsFov;
+    const targetFov = THREE.MathUtils.lerp(THREE.MathUtils.lerp(hipFov, adsFov, this.ads), SCOPE_FOV, this.scope);
     if (Math.abs(this.camera.fov - targetFov) > .01) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, delta * (this.scope > 0 ? 22 : 10)));
       this.camera.updateProjectionMatrix();
     }
-    // Slower look through the scope so the reticle moves about as far per inch of mouse as at the hip.
-    this.controls.pointerSpeed = Number(this.$<HTMLInputElement>("#sensitivity").value) * (1 - this.ads * .45) * THREE.MathUtils.lerp(1, SCOPE_FOV / 50, this.scope);
+    this.controls.pointerSpeed = Number(this.$<HTMLInputElement>("#sensitivity").value) * (1 - this.ads * .42) * THREE.MathUtils.lerp(1, SCOPE_FOV / 50, this.scope);
 
-    // Recoil recovery.
-    const recover = this.recoilPitch * Math.min(1, delta * 7);
+    const recover = this.recoilPitch * Math.min(1, delta * 7.5);
     this.recoilPitch -= recover;
     this.camera.rotation.x -= recover * .7;
-    this.bloomSpread = Math.max(0, this.bloomSpread - delta * 3.5);
+    this.bloomSpread = Math.max(0, this.bloomSpread - delta * 3.8);
 
-    if (this.reloadStart >= 0 && this.time - this.reloadStart >= RELOAD_TIME) {
+    if (this.reloadStart >= 0 && this.time - this.reloadStart >= spec.reloadTime) {
       this.reloadStart = -1;
-      this.ammo = MAGAZINE;
-      this.viewmodel.setAmmo(this.ammo, MAGAZINE);
+      this.ammoByWeapon[this.activeWeapon] = spec.magazine;
+      this.syncViewmodelDisplay();
       this.audio.ui("reload-in");
       this.updateHud();
     }
@@ -1051,24 +1625,67 @@ export class KaminoGame {
     this.velocity.y = 5.6;
   }
 
-  private shoot(): void {
-    if (!this.running || this.reloadStart >= 0 || this.time < this.nextShot || this.isSprinting()) return;
-    if (this.ammo <= 0) {
-      this.audio.ui("empty");
-      this.nextShot = this.time + .3;
-      this.reload();
+  private tryFire(): void {
+    if (!this.running) return;
+    if (this.interactive.mountedTurret) {
+      this.shootTurret();
       return;
     }
-    this.nextShot = this.time + FIRE_INTERVAL;
-    this.ammo--;
+    this.shootWeapon();
+  }
+
+  private shootTurret(): void {
+    const shot = this.interactive.fireTurret();
+    if (!shot) return;
     this.shotsFired++;
-    this.viewmodel.fire();
-    this.viewmodel.setAmmo(this.ammo, MAGAZINE);
-    this.audio.blaster("player", null);
+    this.audio.blaster("turret", null);
+    this.effects.flash(shot.muzzle, 0x6fd2ff, 12, .06, 10);
+    this.effects.addShake(.09);
+
+    const dir = shot.direction.clone();
+    const spread = THREE.MathUtils.degToRad(0.55) * Math.sqrt(Math.random());
+    const theta = Math.random() * Math.PI * 2;
+    const up = new THREE.Vector3(0, 1, 0).applyQuaternion(this.camera.quaternion);
+    const side = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
+    dir.addScaledVector(side, Math.cos(theta) * Math.tan(spread)).addScaledVector(up, Math.sin(theta) * Math.tan(spread)).normalize();
+
+    this.performHitscanShot(this.camera.position, shot.muzzle, dir, 56, 110, 1.8, 280, 1.45);
+    this.updateHud();
+  }
+
+  private shootWeapon(): void {
+    const spec = WEAPON_SPECS[this.activeWeapon];
+    if (this.reloadStart >= 0 || this.swapTimer > 0 || this.time < this.nextShot || this.isSprinting()) return;
+
+    if (spec.usesHeat) {
+      if (this.z6Overheated || this.z6Venting) return;
+      if (this.z6Spin < 0.88) return; // Z-6 barrels must spin up first
+      this.z6Heat = Math.min(1, this.z6Heat + spec.heatPerShot);
+      if (this.z6Heat >= 1) {
+        this.z6Overheated = true;
+        this.audio.heatVent();
+      }
+    } else {
+      if (this.ammoByWeapon[this.activeWeapon] <= 0) {
+        this.audio.ui("empty");
+        this.nextShot = this.time + .3;
+        this.reloadOrVent();
+        return;
+      }
+      this.ammoByWeapon[this.activeWeapon]--;
+    }
+
+    this.nextShot = this.time + spec.fireInterval;
+    this.shotsFired++;
+    this.viewmodel.fire(this.activeWeapon === "z6");
+    this.syncViewmodelDisplay();
+    this.audio.blaster(spec.voice, null);
 
     const moving = Math.min(1, Math.hypot(this.velocity.x, this.velocity.z) / 4.6);
-    const spreadDeg = THREE.MathUtils.lerp(.85, .1, this.ads) + moving * .9 * (1 - this.ads * .6) + (this.grounded ? 0 : 2.5) + this.bloomSpread * (1 - this.ads * .6);
-    this.bloomSpread = Math.min(2, this.bloomSpread + .28);
+    const crouchBonus = this.crouch > .5 ? .65 : 1;
+    const spreadDeg = (THREE.MathUtils.lerp(spec.hipSpread, spec.adsSpread, this.ads) + moving * .85 * (1 - this.ads * .6) + (this.grounded ? 0 : 2.5) + this.bloomSpread * (1 - this.ads * .58)) * crouchBonus;
+    this.bloomSpread = Math.min(spec.maxBloom, this.bloomSpread + spec.bloomPerShot);
+
     const direction = new THREE.Vector3();
     this.camera.getWorldDirection(direction);
     const spread = THREE.MathUtils.degToRad(spreadDeg) * Math.sqrt(Math.random());
@@ -1077,113 +1694,142 @@ export class KaminoGame {
     const side = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
     direction.addScaledVector(side, Math.cos(theta) * Math.tan(spread)).addScaledVector(up, Math.sin(theta) * Math.tan(spread)).normalize();
 
+    const muzzle = this.scope > .5
+      ? this.camera.position.clone().addScaledVector(direction, 1.4).addScaledVector(up, -.06)
+      : this.viewmodel.muzzle.getWorldPosition(new THREE.Vector3());
+
+    this.performHitscanShot(this.camera.position, muzzle, direction, spec.damage, spec.headshotDamage, spec.shieldMultiplier, spec.boltSpeed, this.activeWeapon === "z6" ? 1.15 : 1);
+    this.recoil(spec.recoilPitch, spec.recoilAds);
+  }
+
+  private performHitscanShot(
+    rayOrigin: THREE.Vector3,
+    muzzle: THREE.Vector3,
+    direction: THREE.Vector3,
+    damage: number,
+    headshotDamage: number,
+    shieldMult: number,
+    boltSpeed: number,
+    widthScale: number,
+  ): void {
     this.battle.refreshHitboxes();
-    this.raycaster.set(this.camera.position, direction);
+    this.raycaster.set(rayOrigin, direction);
     this.raycaster.far = 400;
     this.raycaster.firstHitOnly = true;
-    const hits = this.raycaster.intersectObjects([...this.battle.targetMeshes, ...this.world.shootables], false);
+    const hits = this.raycaster.intersectObjects([...this.battle.targetMeshes, ...this.interactive.shootables, ...this.world.shootables], false);
     const hit = hits[0];
-    const air = this.air.rayHit(this.camera.position, direction, hit ? hit.distance : 400);
+    const air = this.air.rayHit(rayOrigin, direction, hit ? hit.distance : 400);
+
     if (air) {
-      // Shot an aircraft out of the sky.
-      const point = this.camera.position.clone().addScaledVector(direction, air.distance);
-      const muzzle = this.scope > .5
-        ? this.camera.position.clone().addScaledVector(direction, 1.4).addScaledVector(up, -.06)
-        : this.viewmodel.muzzle.getWorldPosition(new THREE.Vector3());
-      this.battle.tracer(muzzle, point, "republic");
+      const point = rayOrigin.clone().addScaledVector(direction, air.distance);
+      this.battle.tracer(muzzle, point, "republic", boltSpeed, widthScale);
       this.effects.flash(muzzle, 0x6fd2ff, 6, .06, 8);
       if (air.craft.team === "separatist") {
         this.shotsHit++;
         this.effects.sparksAt(point, direction.clone().negate(), BOLT_COLORS.blue, 10, 6);
-        if (!this.air.damage(air.craft, 34, true)) this.hitMarker("hit");
+        if (!this.air.damage(air.craft, damage, true)) this.hitMarker("hit");
       }
-      this.recoil();
       return;
     }
-    const end = hit ? hit.point.clone() : this.camera.position.clone().addScaledVector(direction, 300);
-    // Through the scope the rifle is out of view, so the bolt leaves from just under the eye line.
-    const muzzle = this.scope > .5
-      ? this.camera.position.clone().addScaledVector(direction, 1.4).addScaledVector(up, -.06)
-      : this.viewmodel.muzzle.getWorldPosition(new THREE.Vector3());
-    this.battle.tracer(muzzle, end, "republic");
+
+    const end = hit ? hit.point.clone() : rayOrigin.clone().addScaledVector(direction, 300);
+    this.battle.tracer(muzzle, end, "republic", boltSpeed, widthScale);
     this.effects.flash(muzzle, 0x6fd2ff, 6, .06, 8);
 
     if (hit) {
       const actor = hit.object.userData.actor as Actor | undefined;
+      const prop = hit.object.userData.destructible as DestructibleProp | undefined;
       if (actor && actor.alive && actor.team === "separatist") {
-        const headshot = Boolean(hit.object.userData.head);
+        const headshot = Boolean(hit.object.userData.head) && actor.shield <= 0;
         this.shotsHit++;
-        const wasAlive = actor.alive;
-        this.effects.impact(hit.point, direction.clone().negate(), new THREE.Color(5, 2.6, .9), false);
-        this.audio.impact(hit.point, true);
-        this.battle.damageActor(actor, headshot ? 80 : 34, direction, true, headshot);
-        if (wasAlive && actor.alive) this.hitMarker(headshot ? "head" : "hit");
+        const hadShield = actor.shield > 0;
+        this.effects.impact(hit.point, direction.clone().negate(), hadShield ? BOLT_COLORS.blue : new THREE.Color(5, 2.6, .9), false);
+        if (!hadShield) this.audio.impact(hit.point, true);
+        this.battle.damageActor(actor, headshot ? headshotDamage : damage, direction, true, headshot, { shieldMult });
+        if (actor.alive) this.hitMarker(hadShield ? "shield" : headshot ? "head" : "hit");
+      } else if (prop && prop.alive) {
+        this.shotsHit++;
+        this.interactive.damageProp(prop, damage, hit.point, false);
+        this.hitMarker("hit");
       } else {
         const normal = hit.face ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld) : direction.clone().negate();
         this.effects.impact(hit.point, normal, BOLT_COLORS.blue, true);
         this.audio.impact(hit.point);
       }
     }
-
-    this.recoil();
   }
 
-  private recoil(): void {
-    const kick = THREE.MathUtils.degToRad(THREE.MathUtils.lerp(.75, .4, this.ads) * (this.crouch > .5 ? .7 : 1));
+  private recoil(hipKick: number, adsKick: number): void {
+    const kick = THREE.MathUtils.degToRad(THREE.MathUtils.lerp(hipKick, adsKick, this.ads) * (this.crouch > .5 ? .68 : 1));
     this.camera.rotation.x = Math.min(Math.PI / 2 - .01, this.camera.rotation.x + kick);
     this.camera.rotation.y += (Math.random() - .5) * kick * .5;
     this.recoilPitch += kick;
     this.updateHud();
-    if (this.ammo === 0) this.reload();
+    const spec = WEAPON_SPECS[this.activeWeapon];
+    if (!spec.usesHeat && this.ammoByWeapon[this.activeWeapon] === 0) this.reloadOrVent();
   }
 
-  private onCraftDown(craft: Craft, byPlayer: boolean): void {
-    if (!this.started || this.ended) return;
-    const name = craft.name;
-    if (byPlayer) {
-      this.hitMarker("kill");
-      this.audio.ui("kill");
-      this.killfeed(`${name} shot down <em>· by you</em>`, "head");
-    } else if (craft.group.position.distanceTo(this.feet) < 160) {
-      this.killfeed(`${name} shot down`, craft.team === "republic" ? "ally" : "");
+  private reloadOrVent(): void {
+    if (!this.running || this.interactive.mountedTurret) return;
+    const spec = WEAPON_SPECS[this.activeWeapon];
+    if (spec.usesHeat) {
+      if (this.z6Heat > 0.15 && !this.z6Venting) {
+        this.z6Venting = true;
+        this.audio.heatVent();
+        this.updateHud();
+      }
+      return;
     }
-  }
-
-  private reload(): void {
-    if (this.reloadStart >= 0 || this.ammo === MAGAZINE || !this.running) return;
+    if (this.reloadStart >= 0 || this.ammoByWeapon[this.activeWeapon] === spec.magazine) return;
     this.reloadStart = this.time;
     this.audio.ui("reload-out");
     this.updateHud();
   }
 
-  private throwGrenade(): void {
-    if (this.grenades <= 0 || this.time - this.throwStart < 1) return;
-    this.grenades--;
+  private throwOrdnance(kind: "thermal" | "emp"): void {
+    if (this.interactive.mountedTurret || this.time - this.throwStart < .85) return;
+    if (kind === "thermal") {
+      if (this.grenades <= 0) return;
+      this.grenades--;
+    } else {
+      if (this.empPoppers <= 0) return;
+      this.empPoppers--;
+    }
     this.throwStart = this.time;
     this.audio.ui("throw");
+
     const group = new THREE.Group();
-    const shell = new THREE.Mesh(new THREE.SphereGeometry(.07, 16, 12), new THREE.MeshStandardMaterial({ color: 0xa9b2b8, metalness: .9, roughness: .25 }));
-    const band = new THREE.Mesh(new THREE.TorusGeometry(.071, .012, 6, 20), new THREE.MeshStandardMaterial({ color: 0x220303, emissive: 0xff2a10, emissiveIntensity: 6 }));
+    const isEmp = kind === "emp";
+    const shell = new THREE.Mesh(
+      isEmp ? new THREE.CylinderGeometry(.045, .045, .14, 12) : new THREE.SphereGeometry(.07, 16, 12),
+      new THREE.MeshStandardMaterial({ color: isEmp ? 0x90a8b8 : 0xa9b2b8, metalness: .9, roughness: .25 }),
+    );
+    const band = new THREE.Mesh(
+      new THREE.TorusGeometry(isEmp ? .048 : .071, .012, 6, 20),
+      new THREE.MeshStandardMaterial({ color: isEmp ? 0x051c28 : 0x220303, emissive: isEmp ? 0x46d8ff : 0xff2a10, emissiveIntensity: 6.5 }),
+    );
     band.rotation.x = Math.PI / 2;
     group.add(shell, band);
     shell.castShadow = true;
+
     const direction = new THREE.Vector3();
     this.camera.getWorldDirection(direction);
     const right = new THREE.Vector3(1, 0, 0).applyQuaternion(this.camera.quaternion);
     group.position.copy(this.camera.position).addScaledVector(direction, .4).addScaledVector(right, .2).add(new THREE.Vector3(0, -.15, 0));
-    const velocity = direction.multiplyScalar(15).add(new THREE.Vector3(0, 3.6, 0)).add(this.velocity.clone().setY(0));
+    const velocity = direction.multiplyScalar(isEmp ? 16.5 : 15).add(new THREE.Vector3(0, 3.6, 0)).add(this.velocity.clone().setY(0));
     this.scene.add(group);
-    this.thrown.push({ mesh: group, light: band, velocity, fuse: 2.3, beep: 0 });
+    this.thrown.push({ kind, mesh: group, light: band, velocity, fuse: isEmp ? 1.65 : 2.25, beep: 0 });
     this.updateHud();
   }
 
   private updateGrenades(delta: number): void {
+    const shootables = [...this.world.shootables, ...this.interactive.shootables];
     for (let i = this.thrown.length - 1; i >= 0; i--) {
       const g = this.thrown[i];
       g.fuse -= delta;
       g.beep -= delta;
       if (g.beep <= 0) {
-        g.beep = Math.max(.08, g.fuse * .22);
+        g.beep = Math.max(.07, g.fuse * .22);
         g.light.visible = !g.light.visible;
       }
       g.velocity.y -= 16 * delta;
@@ -1193,7 +1839,7 @@ export class KaminoGame {
         this.raycaster.set(g.mesh.position, direction);
         this.raycaster.far = step + .07;
         this.raycaster.firstHitOnly = true;
-        const hit = this.raycaster.intersectObjects(this.world.shootables, false)[0];
+        const hit = this.raycaster.intersectObjects(shootables, false)[0];
         if (hit && hit.face) {
           const normal = hit.face.normal.clone().transformDirection(hit.object.matrixWorld);
           g.mesh.position.copy(hit.point).addScaledVector(normal, .075);
@@ -1203,7 +1849,16 @@ export class KaminoGame {
       }
       g.mesh.rotation.x += delta * g.velocity.length() * 3;
       if (g.fuse <= 0 || g.mesh.position.y < -40) {
-        if (g.fuse <= 0) this.battle.explode(g.mesh.position.clone(), 7.5, 260, true);
+        if (g.fuse <= 0) {
+          const pos = g.mesh.position.clone();
+          if (g.kind === "emp") {
+            this.battle.empExplode(pos, 9.2, true);
+            this.interactive.blastProps(pos, 9.2, true);
+          } else {
+            this.battle.explode(pos, 7.6, 260, true);
+            this.interactive.blastProps(pos, 7.6, false);
+          }
+        }
         this.scene.remove(g.mesh);
         this.thrown.splice(i, 1);
       }
@@ -1212,22 +1867,29 @@ export class KaminoGame {
 
   private hurt(damage: number, from: THREE.Vector3): void {
     if (!this.running) return;
-    const reduced = damage * (this.crouch > .5 ? .85 : 1);
+    let mult = this.crouch > .5 ? .82 : 1;
+    // E-Web turret directional blast shield absorbs 40% of frontal hits
+    if (this.interactive.mountedTurret && this.interactive.turretShieldBlocks(from)) {
+      mult *= 0.6;
+      this.audio.shieldHit(this.camera.position);
+    }
+    const reduced = damage * mult;
     this.health = Math.max(0, this.health - reduced);
     this.lastHurt = this.time;
-    this.effects.addShake(.18 + damage * .02);
+    this.effects.addShake(.18 + reduced * .02);
     this.audio.ui("hurt");
     this.damageFlash();
     this.damageArc(from);
     if (this.health < 35 && !this.lowHealthWarned) {
       this.lowHealthWarned = true;
-      this.radio("Sergeant", "You're hit bad! Get behind cover and let your armor recover.");
+      this.radio("Sergeant", "You're hit bad! Get behind cover or inject Bacta (F)!");
     }
     this.updateHud();
     if (this.health <= 0) this.die();
   }
 
   private die(): void {
+    if (this.interactive.mountedTurret) this.interactive.dismount();
     this.dead = true;
     this.player.alive = false;
     this.deathTime = 0;
@@ -1236,8 +1898,8 @@ export class KaminoGame {
     this.ads = this.scope = 0;
     this.camera.fov = 74;
     this.camera.updateProjectionMatrix();
-    this.banner("Clone down", "Mission failed", true);
-    this.schedule(2.6, () => this.finish(false));
+    this.banner("Clone down", this.mode === "waves" ? "Defense Overrun" : "Mission failed", true);
+    this.schedule(2.5, () => this.finish(false));
   }
 
   private updateDeath(delta: number): void {
@@ -1249,7 +1911,7 @@ export class KaminoGame {
     this.viewmodel.root.visible = false;
   }
 
-  // ------------------------------------------------------------------ mission flow
+  // ------------------------------------------------------------------ campaign mission flow
 
   private updatePhase(delta: number): void {
     const p = this.phase;
@@ -1260,20 +1922,20 @@ export class KaminoGame {
       const alive = this.battle.aliveCount("separatist", zone);
       p.reinforceTimer -= delta;
       if (p.spawned < spec.quota && alive < spec.maxAlive && p.reinforceTimer <= 0) {
-        this.reinforce();
-        p.reinforceTimer = 1.4 + Math.random() * 2.2;
+        this.reinforceCampaign();
+        p.reinforceTimer = 1.4 + Math.random() * 2.0;
       }
-      if (p.spawned >= spec.quota) {
+      const bossAlive = Boolean(this.battle.activeBoss());
+      if (p.spawned >= spec.quota && !bossAlive) {
         if (final && alive === 0) this.victory();
         else if (!final && alive <= 2) {
-          // The blast door into the next room opens for the retreat.
           const door = this.world.openDoor(zone);
           if (door) {
             this.audio.door(door.position);
             this.effects.addShake(.15);
             this.radio("Sergeant", ZONES[zone + 1].id === "F"
-              ? "Blast door's opening! They're pulling back into the facility. Stay tight in that corridor."
-              : "That's the cloning hall behind that door. Mind the tanks. Make every shot count.");
+              ? "Blast door's opening! BX Commando Droids are holding that corridor—switch to your DC-15S carbine (2)!"
+              : "Cloning Hall ahead! Heavy B2-HA Siege Commander detected inside. Protect the growth tanks!");
           }
           const fled = alive > 0 ? this.battle.retreat(zone, zone + 1) : 0;
           if (fled && !door) this.radio("Sergeant", "They're falling back! Don't let them regroup!");
@@ -1292,7 +1954,7 @@ export class KaminoGame {
       const allies = this.battle.actors.filter((a) => a.alive && a.team === "republic" && Math.hypot(a.position.x - capture.x, a.position.z - capture.y) < 6).length;
       if (inside) {
         const before = Math.floor(p.capture * 10);
-        p.capture = Math.min(1, p.capture + delta / 4.5 * (1 + allies * .15));
+        p.capture = Math.min(1, p.capture + delta / 4.2 * (1 + allies * .15));
         if (Math.floor(p.capture * 10) !== before) this.audio.ui("capture");
       } else p.capture = Math.max(0, p.capture - delta * .15);
       if (p.capture >= 1) this.secure();
@@ -1307,8 +1969,7 @@ export class KaminoGame {
     const present = this.battle.aliveCount("separatist", next.enemyZone);
     const indoor = !!ZONES[next.enemyZone].spawns;
     for (let i = present; i < next.initial; i++) {
-      const kind: ActorKind = i === next.initial - 1 && next.superDroids > 0 ? "b2" : "b1";
-      // Indoor defenders are already dug in behind the next door.
+      const kind: ActorKind = i === next.initial - 1 && next.droidekas > 0 ? "droideka" : i === next.initial - 2 && next.superDroids > 0 ? "b2" : "b1";
       if (indoor) this.battle.deployDefender(kind, next.enemyZone);
       else this.battle.deployFromLander(kind, next.enemyZone, i - present);
     }
@@ -1321,45 +1982,162 @@ export class KaminoGame {
     this.front = zone;
     this.world.captureMarkers[zone].group.visible = false;
     this.audio.ui("secured");
-    this.banner("Sector secured", ZONES[zone].name);
-    this.health = Math.min(100, this.health + 35);
+
+    // Save checkpoint & progress
+    recordSectorCleared(p.index);
+    this.lastCheckpointPhase = Math.min(PHASES.length - 1, p.index + 1);
+
+    this.banner("Sector secured · Checkpoint", ZONES[zone].name);
+    this.health = Math.min(100, this.health + 40);
     this.grenades = Math.min(MAX_GRENADES, this.grenades + 2);
+    this.empPoppers = Math.min(MAX_EMPS, this.empPoppers + 1);
     this.updateFrontHud();
     this.updateHud();
+
     const lines = [
-      ["Command · Tipoca", "Besh Junction is ours. Keep pushing—Cresh Plaza is next. Expect super battle droids."],
-      ["Command · Tipoca", "Cresh Plaza secure. The landing district is ahead. Their assault force is massing around Dorn."],
-      ["Command · Tipoca", "Dorn is ours. The surviving droids are sealing themselves inside the cloning facility. Finish this indoors."],
-      ["Command · Tipoca", "Lobby secure. The security corridor is next: nowhere to hide but the alcoves."],
-      ["Command · Tipoca", "Corridor clear. The last of them are dug in around the growth tanks. Protect the tanks."],
+      ["Command · Tipoca", "Besh Junction is ours. Cresh Plaza is next—sensors detect Aqua Droids and a shielded Droideka."],
+      ["Command · Tipoca", "Cresh Plaza secure. Dorn Landing Platform is ahead—two E-Web turrets are still operational on the deck."],
+      ["Command · Tipoca", "Dorn is ours. Surviving droids and BX Commandos are sealing themselves inside the cloning facility."],
+      ["Command · Tipoca", "Lobby secure. Security corridor ahead—watch the alcoves and use your Visor Scan (V)."],
+      ["Command · Tipoca", "Corridor clear. The B2-HA Siege Commander is fortifying the Cloning Hall. Protect the tanks!"],
     ];
     const line = lines[p.index];
     if (line) this.radio(line[0], line[1]);
-    if (p.index === 0) this.radio("Sergeant", "Supers shrug off blaster fire. Crack them open with a thermal detonator: G.");
-    // Reinforce the squad.
+
     const living = this.battle.aliveCount("republic");
     const back = ZONES[Math.max(0, zone - 1)].center;
     for (let i = living; i < SQUAD_SIZE; i++) {
-      const clone = this.battle.spawnClone(back.clone().add(new THREE.Vector2((Math.random() - .5) * 6, (Math.random() - .5) * 6)), zone);
-      void clone;
+      this.battle.spawnClone(back.clone().add(new THREE.Vector2((Math.random() - .5) * 6, (Math.random() - .5) * 6)), zone);
     }
-    if (living < SQUAD_SIZE) this.radio("Sergeant", "Reinforcements are moving up to join us.");
+    if (living < SQUAD_SIZE) this.radio("Sergeant", "Clone reinforcements are moving up to join us.");
     this.battle.moveAllies(zone);
     this.schedule(3, () => {
-      if (this.ended || this.dead) return;
+      if (this.ended || this.dead || this.mode !== "campaign") return;
       this.startPhase(p.index + 1);
       this.banner("Push forward", ZONES[this.phase.spec.enemyZone].name, true);
       this.audio.ui("alert");
     });
   }
 
-  /**
-   * The wider battle for Tipoca City: volleys between outlying platforms, gunship strafing runs and
-   * distant explosions, seen and heard around the player's own fight.
-   */
+  private onBossPhase2(boss: Actor): void {
+    this.banner("Boss Overload", "Deflector Shield Active", true);
+    this.radio("Sergeant", "Commander's deflector barrier is up and BX Commandos are flanking! Hit it with an EMP Popper (Q)!");
+    const doors = ZONES[boss.zone].spawns;
+    for (let i = 0; i < 2; i++) {
+      if (doors && doors.length) this.battle.deployFromDoor("bx_commando", doors[i % doors.length], boss.zone);
+      else this.battle.deployFromLander("bx_commando", boss.zone, i);
+    }
+  }
+
+  private onCraftDown(craft: Craft, byPlayer: boolean): void {
+    if (!this.started || this.ended) return;
+    if (byPlayer) {
+      this.hitMarker("kill");
+      this.audio.ui("kill");
+      if (this.waveState) this.waveState.score += 350;
+      this.killfeed(`${craft.name} shot down <em>· by you</em>`, "head");
+    } else if (craft.group.position.distanceTo(this.feet) < 160) {
+      this.killfeed(`${craft.name} shot down`, craft.team === "republic" ? "ally" : "");
+    }
+  }
+
+  private onDroidKilled(actor: Actor, byPlayer: boolean, headshot: boolean): void {
+    if (this.mode === "campaign") {
+      if (actor.zone === this.phase.spec.enemyZone) this.phase.killed++;
+    } else if (this.waveState) {
+      this.waveState.killed++;
+      const pts: Record<ActorKind, number> = {
+        b1: 100, b1_sniper: 150, aqua: 160, b2: 240, bx_commando: 280, droideka: 320, b2_boss: 1500, clone: 0,
+      };
+      if (byPlayer) this.waveState.score += pts[actor.kind] + (headshot ? 50 : 0);
+    }
+
+    // Elite droids and Boss drop Bacta/Tibanna supply pickups
+    const dropChance = actor.kind === "b2_boss" ? 1 : (actor.kind === "droideka" || actor.kind === "bx_commando" || actor.kind === "b2") ? .35 : .08;
+    if (Math.random() < dropChance) {
+      const kind: PickupKind = this.health < 65 ? "bacta" : (Math.random() < .5 ? "bacta" : "tibanna");
+      this.interactive.spawnPickup(kind, actor.position.clone());
+    }
+
+    if (!byPlayer) return;
+    this.kills++;
+    if (headshot) this.headshots++;
+    this.hitMarker("kill");
+    this.audio.ui(headshot ? "headshot" : "kill");
+    const name = ACTOR_NAMES[actor.kind];
+    this.killfeed(`${name} destroyed${headshot ? " <em>· headshot</em>" : ""}`, headshot || actor.kind === "b2_boss" ? "head" : "");
+  }
+
+  private onCloneKilled(): void {
+    this.alliesLost++;
+    this.killfeed("Clone Trooper down", "ally");
+    if (Math.random() < .6) this.radio("Sergeant", ["Man down!", "We lost one—keep firing!", "Trooper down! Cover that flank!"][Math.floor(Math.random() * 3)]);
+    this.updateHud();
+  }
+
+  private victory(): void {
+    if (this.ended) return;
+    this.phase.state = "secured";
+    this.front = ZONES.length - 1;
+    recordSectorCleared(PHASES.length - 1);
+    recordCampaignVictory(this.kills);
+    this.updateFrontHud();
+    this.audio.ui("secured");
+    this.banner("Victory", "Tipoca City holds");
+    this.radio("Command · Tipoca", "The Siege Commander is down and the Cloning Hall is secure. Tipoca City holds—outstanding work, trooper!");
+    this.schedule(4.8, () => this.finish(true));
+  }
+
+  private finish(victory: boolean): void {
+    if (this.ended) return;
+    this.ended = true;
+    this.controls.unlock();
+    this.$("#hud").classList.add("hidden");
+    this.$("#pause").classList.add("hidden");
+
+    const accuracy = this.shotsFired ? Math.round(this.shotsHit / this.shotsFired * 100) : 0;
+    const minutes = Math.floor(this.missionTime / 60), seconds = Math.floor(this.missionTime % 60);
+    const timeStr = `${minutes}:${String(seconds).padStart(2, "0")}`;
+
+    if (this.mode === "waves" && this.waveState) {
+      const arena = WAVE_ARENAS[this.waveState.arenaIndex];
+      recordWaveRun(arena.id, this.waveState.wave, this.waveState.score, this.kills);
+      this.$("#result-kicker").textContent = `Wave Defense · ${arena.name}`;
+      this.$("#result-title").textContent = `WAVE ${String(this.waveState.wave).padStart(2, "0")} REACHED`;
+      this.$("#result-rank").textContent = commendationRank(accuracy, this.kills, this.alliesLost, false, this.waveState.wave);
+      this.$("#result-copy").textContent = `Your squad held ${arena.name} through ${this.waveState.wave} waves of Separatist invaders before the perimeter fell.`;
+      this.$("#result-stats").innerHTML = [
+        [this.waveState.wave, "Wave reached"],
+        [this.waveState.score.toLocaleString(), "Defense score"],
+        [this.kills, "Droids destroyed"],
+        [`${accuracy}%`, "Accuracy"],
+      ].map(([value, label]) => `<div><strong>${value}</strong><span>${label}</span></div>`).join("");
+      this.$("#respawn-cp").classList.add("hidden");
+      this.$("#restart").textContent = "Defend Again";
+    } else {
+      this.$("#result-kicker").textContent = victory ? "Mission complete" : "Mission failed";
+      this.$("#result-title").textContent = victory ? "TIPOCA CITY HOLDS" : "CLONE DOWN";
+      this.$("#result-rank").textContent = commendationRank(accuracy, this.kills, this.alliesLost, victory);
+      this.$("#result-copy").textContent = victory
+        ? "You drove the Separatist army off Tipoca City's storm platforms and defeated the B2-HA Siege Commander in the Cloning Hall."
+        : `You fell holding the line at ${ZONES[Math.min(ZONES.length - 1, this.front + 1)].name}. Respawn at your last secured sector checkpoint to continue the push.`;
+      this.$("#result-stats").innerHTML = [
+        [this.kills, "Droids destroyed"],
+        [this.headshots, "Headshots"],
+        [`${accuracy}%`, "Accuracy"],
+        [timeStr, "Time"],
+      ].map(([value, label]) => `<div><strong>${value}</strong><span>${label}</span></div>`).join("");
+      this.$("#respawn-cp").classList.toggle("hidden", victory);
+      this.$("#restart").textContent = victory ? "Fight Again" : "Restart Campaign";
+    }
+
+    this.$("#result").classList.remove("hidden");
+  }
+
+  // ------------------------------------------------------------------ ambient battle & performance
+
   private updateAmbientBattle(delta: number): void {
     if (this.ended) return;
-    // Vulture droids: whoosh as they pass close, strafe the decks below.
     for (const vulture of this.air.droidFighters) {
       const position = vulture.group.position;
       const distance = position.distanceTo(this.camera.position);
@@ -1391,7 +2169,7 @@ export class KaminoGame {
     }
     this.ambientTimer -= delta;
     if (this.ambientTimer > 0) return;
-    this.ambientTimer = .4 + Math.random() * 1.3;
+    this.ambientTimer = .45 + Math.random() * 1.3;
     const points = this.world.ambientPoints.filter((p) => p.distanceTo(this.feet) > 40);
     if (points.length < 2) return;
     const pick = () => points[Math.floor(Math.random() * points.length)];
@@ -1426,10 +2204,6 @@ export class KaminoGame {
     }
   }
 
-  /**
-   * After a few seconds of real play, step graphics down once if the machine can't hold ~40 fps,
-   * so the default preset never leaves someone with a slideshow.
-   */
   private watchPerformance(): void {
     if (this.perf.checked || !this.running || this.testMode) return;
     const now = performance.now();
@@ -1443,11 +2217,10 @@ export class KaminoGame {
     const fps = this.perf.frames / (this.perf.elapsed / 1000);
     if (fps < 40 && this.quality !== "low") {
       this.applyQuality(this.quality === "high" ? "medium" : "low");
-      this.radio("System", `Graphics lowered to ${this.quality} to keep the battle smooth (${Math.round(fps)} fps). Change it any time from the pause menu.`);
+      this.radio("Command · Visor", `Graphics stepped down to ${this.quality} for smoother combat (${Math.round(fps)} fps). Adjustable in pause menu.`);
     }
   }
 
-  /** Run `task` after `delay` seconds of game time (pauses with the game). */
   private schedule(delay: number, task: () => void): void {
     this.scheduled.push({ at: this.time + delay, task });
   }
@@ -1461,55 +2234,7 @@ export class KaminoGame {
     }
   }
 
-  private victory(): void {
-    if (this.ended) return;
-    this.phase.state = "secured";
-    this.front = ZONES.length - 1;
-    this.updateFrontHud();
-    this.audio.ui("secured");
-    this.banner("Victory", "Tipoca City holds");
-    this.radio("Command · Tipoca", "The cloning hall is clear. The droid army is broken—Tipoca City holds. Outstanding work, trooper.");
-    this.schedule(5.2, () => this.finish(true));
-  }
-
-  private finish(victory: boolean): void {
-    if (this.ended) return;
-    this.ended = true;
-    this.controls.unlock();
-    this.$("#hud").classList.add("hidden");
-    this.$("#pause").classList.add("hidden");
-    this.$("#result-kicker").textContent = victory ? "Mission complete" : "Mission failed";
-    this.$("#result-title").textContent = victory ? "TIPOCA CITY HOLDS" : "CLONE DOWN";
-    this.$("#result-copy").textContent = victory
-      ? "You fought from Aurek pad past the Separatist landing craft and cleared the droid army out of the Tipoca cloning facility."
-      : `You fell holding the line at ${ZONES[Math.min(ZONES.length - 1, this.front + 1)].name}. The clones will need you back in the fight.`;
-    const minutes = Math.floor(this.missionTime / 60), seconds = Math.floor(this.missionTime % 60);
-    const accuracy = this.shotsFired ? Math.round(this.shotsHit / this.shotsFired * 100) : 0;
-    this.$("#result-stats").innerHTML = [
-      [this.kills, "Droids destroyed"], [this.headshots, "Headshots"], [`${accuracy}%`, "Accuracy"], [`${minutes}:${String(seconds).padStart(2, "0")}`, "Time"],
-    ].map(([value, label]) => `<div><strong>${value}</strong><span>${label}</span></div>`).join("");
-    this.$("#result").classList.remove("hidden");
-  }
-
-  private onDroidKilled(actor: Actor, byPlayer: boolean, headshot: boolean): void {
-    if (actor.zone === this.phase.spec.enemyZone) this.phase.killed++;
-    if (!byPlayer) return;
-    this.kills++;
-    if (headshot) this.headshots++;
-    this.hitMarker("kill");
-    this.audio.ui(headshot ? "headshot" : "kill");
-    const name = actor.kind === "b2" ? "Super battle droid" : "B1 battle droid";
-    this.killfeed(`${name} destroyed${headshot ? " <em>· headshot</em>" : ""}`, headshot ? "head" : "");
-  }
-
-  private onCloneKilled(): void {
-    this.alliesLost++;
-    this.killfeed("Trooper down", "ally");
-    if (Math.random() < .6) this.radio("Sergeant", ["Man down!", "We lost one—keep firing!", "Trooper down! Cover that flank!"][Math.floor(Math.random() * 3)]);
-    this.updateHud();
-  }
-
-  // ------------------------------------------------------------------ HUD
+  // ------------------------------------------------------------------ HUD & Radar
 
   private buildFrontHud(): void {
     const front = this.$("#front");
@@ -1529,19 +2254,19 @@ export class KaminoGame {
   }
 
   private showObjective(): void {
+    if (this.mode !== "campaign") return;
     const p = this.phase;
     const zone = ZONES[p.spec.enemyZone];
     if (p.state === "fight") {
       this.$("#obj-kicker").textContent = `Sector ${zone.id} · ${p.index + 1} of ${PHASES.length}`;
       const indoor = this.world.nav.roofAt(zone.capture.x, zone.capture.y) !== null;
-      this.$("#obj-title").textContent = p.index === PHASES.length - 1 ? `Destroy the droids in the ${zone.name}` : indoor ? `Clear the ${zone.name}` : `Push the droids off ${zone.name}`;
+      this.$("#obj-title").textContent = p.index === PHASES.length - 1 ? "Defeat the Siege Commander" : indoor ? `Clear the ${zone.name}` : `Push the droids off ${zone.name}`;
       this.$("#capture-meter").classList.add("hidden");
     } else {
       this.$("#obj-kicker").textContent = "Droids falling back";
       this.$("#obj-title").textContent = `Secure ${zone.name}`;
       this.$("#capture-meter").classList.remove("hidden");
-      const marker = this.world.captureMarkers[p.spec.enemyZone];
-      marker.group.visible = true;
+      this.world.captureMarkers[p.spec.enemyZone].group.visible = true;
     }
     this.updateFrontHud();
   }
@@ -1552,7 +2277,7 @@ export class KaminoGame {
     marker.fill.geometry.dispose();
     marker.fill.geometry = new THREE.RingGeometry(0, 4.3, 64, 1, Math.PI / 2, -Math.max(.001, p.capture) * Math.PI * 2).rotateX(-Math.PI / 2);
     marker.ring.rotation.y = this.time * .4;
-    (this.$("#capture-fill")).style.width = `${p.capture * 100}%`;
+    this.$("#capture-fill").style.width = `${p.capture * 100}%`;
   }
 
   private updateHud(): void {
@@ -1561,51 +2286,165 @@ export class KaminoGame {
     const bar = this.$("#health-bar");
     bar.style.width = `${this.health}%`;
     bar.style.background = this.health < 35 ? "#ff5448" : "linear-gradient(90deg, #5bd2ff, #d7f8ff)";
-    const ammo = this.$("#ammo");
-    ammo.textContent = this.reloadStart >= 0 ? "--" : String(this.ammo).padStart(2, "0");
-    ammo.classList.toggle("low", this.ammo < MAGAZINE * .25);
+
     this.$("#grenades").innerHTML = Array.from({ length: MAX_GRENADES }, (_, i) => `<i class="${i < this.grenades ? "" : "used"}"></i>`).join("");
+    this.$("#emps").innerHTML = Array.from({ length: MAX_EMPS }, (_, i) => `<i class="${i < this.empPoppers ? "" : "used"}"></i>`).join("");
+
     if (this.battle) {
       const living = this.battle.aliveCount("republic");
       this.$("#squad").innerHTML = Array.from({ length: SQUAD_SIZE }, (_, i) => `<i class="${i < living ? "" : "down"}"></i>`).join("");
+      document.querySelectorAll<HTMLElement>("#squad-orders span").forEach((el) => {
+        el.classList.toggle("active", el.dataset.order === this.battle.squadOrder);
+      });
     }
+
+    const ammoEl = this.$("#ammo");
+    const maxEl = this.$("#ammo-max");
+    const weaponName = this.$("#weapon-name");
+    const mounted = this.interactive?.mountedTurret;
+    if (mounted) {
+      weaponName.textContent = "E-Web Repeating Blaster Turret";
+      const pct = Math.round(mounted.heat * 100);
+      ammoEl.textContent = mounted.overheated ? "HOT" : `${pct}%`;
+      ammoEl.classList.toggle("low", mounted.overheated);
+      ammoEl.classList.toggle("hot", !mounted.overheated && pct > 70);
+      maxEl.textContent = "HEAT";
+    } else {
+      const spec = WEAPON_SPECS[this.activeWeapon];
+      weaponName.textContent = spec.name;
+      if (spec.usesHeat) {
+        const pct = Math.round(this.z6Heat * 100);
+        ammoEl.textContent = this.z6Overheated ? "HOT" : this.z6Venting ? "VENT" : `${pct}%`;
+        ammoEl.classList.toggle("low", this.z6Overheated);
+        ammoEl.classList.toggle("hot", !this.z6Overheated && pct > 72);
+        maxEl.textContent = "HEAT";
+      } else {
+        const current = this.ammoByWeapon[this.activeWeapon];
+        ammoEl.textContent = this.reloadStart >= 0 ? "--" : String(current).padStart(2, "0");
+        ammoEl.classList.toggle("low", current < spec.magazine * .25);
+        ammoEl.classList.remove("hot");
+        maxEl.textContent = `/ ${spec.magazine}`;
+      }
+    }
+
+    document.querySelectorAll<HTMLElement>("#arsenal span").forEach((el) => {
+      el.classList.toggle("active", !mounted && el.dataset.weapon === this.activeWeapon);
+    });
   }
 
   private updateHudFrame(delta: number): void {
     if (!this.started || this.ended) return;
-    const p = this.phase;
-    const zone = ZONES[p.spec.enemyZone];
-    if (p.state === "fight") {
-      const left = p.spec.quota - p.killed;
-      this.$("#obj-detail").textContent = `${Math.max(0, left)} droid${left === 1 ? "" : "s"} holding the sector`;
-    } else if (p.state === "capture") {
-      this.$("#obj-detail").textContent = p.capture > 0 ? `Securing… ${Math.floor(p.capture * 100)}%` : "Stand in the marked zone";
-    } else this.$("#obj-detail").textContent = "Regrouping";
 
-    // World-space objective marker.
+    // Objective & world marker
+    let objectiveTarget: THREE.Vector3 | null = null;
+    if (this.mode === "campaign") {
+      const p = this.phase;
+      const zone = ZONES[p.spec.enemyZone];
+      if (p.state === "fight") {
+        const left = Math.max(0, p.spec.quota - p.killed);
+        const boss = this.battle.activeBoss();
+        this.$("#obj-detail").textContent = boss
+          ? `Siege Commander + ${Math.max(0, this.battle.aliveCount("separatist", p.spec.enemyZone) - 1)} escorts`
+          : `${left} droid${left === 1 ? "" : "s"} holding the sector`;
+      } else if (p.state === "capture") {
+        this.$("#obj-detail").textContent = p.capture > 0 ? `Securing… ${Math.floor(p.capture * 100)}%` : "Stand in the marked zone";
+      } else this.$("#obj-detail").textContent = "Regrouping";
+
+      objectiveTarget = p.state === "capture" ? new THREE.Vector3(zone.capture.x, 2.4, zone.capture.y) : new THREE.Vector3(zone.center.x, 3, zone.center.y);
+      if (p.state === "fight" && p.spawned >= p.spec.quota) {
+        const stragglers = this.battle.actors.filter((a) => a.alive && a.team === "separatist");
+        if (stragglers.length && stragglers.length <= 3) {
+          stragglers.sort((a, b) => a.position.distanceToSquared(this.feet) - b.position.distanceToSquared(this.feet));
+          objectiveTarget = stragglers[0].position.clone().setY(stragglers[0].position.y + 2.3);
+        }
+      }
+      if (p.state === "capture") this.updateCaptureVisual();
+    } else if (this.waveState) {
+      const zone = ZONES[this.waveState.zone];
+      objectiveTarget = new THREE.Vector3(zone.center.x, 2.6, zone.center.y);
+    }
+
     const marker = this.$("#marker");
-    let target = p.state === "capture" ? new THREE.Vector3(zone.capture.x, 2.4, zone.capture.y) : new THREE.Vector3(zone.center.x, 3, zone.center.y);
-    // Once reinforcements are spent, point at the nearest straggler so the last droids are never lost.
-    if (p.state === "fight" && p.spawned >= p.spec.quota) {
-      const stragglers = this.battle.actors.filter((a) => a.alive && a.team === "separatist");
-      if (stragglers.length && stragglers.length <= 3) {
-        stragglers.sort((a, b) => a.position.distanceToSquared(this.feet) - b.position.distanceToSquared(this.feet));
-        target = stragglers[0].position.clone().setY(stragglers[0].position.y + 2.3);
+    if (objectiveTarget) {
+      const projected = objectiveTarget.clone().project(this.camera);
+      const behind = projected.z > 1;
+      let sx = (projected.x * .5 + .5) * innerWidth, sy = (-projected.y * .5 + .5) * innerHeight;
+      if (behind) { sx = innerWidth - sx; sy = innerHeight - 60; }
+      sx = THREE.MathUtils.clamp(sx, 40, innerWidth - 40);
+      sy = THREE.MathUtils.clamp(sy, 90, innerHeight - 60);
+      marker.style.transform = `translate(${sx}px, ${sy}px) translate(-50%, -50%)`;
+      marker.classList.toggle("enemy", this.mode === "waves" || this.phase.state === "fight");
+      const distance = Math.hypot(this.feet.x - objectiveTarget.x, this.feet.z - objectiveTarget.z);
+      this.$("#marker-dist").textContent = `${Math.round(distance)} m`;
+      const fadeClose = this.mode === "campaign" && this.phase.state === "capture" && distance < 4.4;
+      marker.style.opacity = this.scope > .5 ? "0" : this.ads > .5 || fadeClose ? ".25" : "1";
+    }
+
+    // Boss Armor & Deflector Shield Bar
+    const boss = this.battle.activeBoss();
+    const bossBar = this.$("#boss-bar");
+    if (boss) {
+      bossBar.classList.remove("hidden");
+      this.$("#boss-phase").textContent = boss.bossPhase === 2 ? "PHASE II · OVERLOAD SHIELD" : "PHASE I · HEAVY ASSAULT";
+      this.$("#boss-hp-fill").style.width = `${Math.max(0, boss.hp / boss.maxHp) * 100}%`;
+      const shieldTrack = this.$("#boss-shield-track");
+      shieldTrack.classList.toggle("hidden", boss.maxShield <= 0);
+      if (boss.maxShield > 0) {
+        this.$("#boss-shield-fill").style.width = `${Math.max(0, boss.shield / boss.maxShield) * 100}%`;
+      }
+    } else {
+      bossBar.classList.add("hidden");
+    }
+
+    // Tactical Gear Cooldowns (Bacta & Visor Scan)
+    const bactaEl = this.$("#gear-bacta");
+    const bactaCd = Math.max(0, this.bactaReadyAt - this.time);
+    bactaEl.classList.toggle("cooling", bactaCd > 0);
+    bactaEl.querySelector("b")!.textContent = bactaCd > 0 ? `${Math.ceil(bactaCd)}s` : "READY";
+
+    const scanEl = this.$("#gear-scan");
+    const scanActive = this.time < this.scanActiveUntil;
+    const scanCd = Math.max(0, this.scanReadyAt - this.time);
+    scanEl.classList.toggle("active", scanActive);
+    scanEl.classList.toggle("cooling", !scanActive && scanCd > 0);
+    scanEl.querySelector("b")!.textContent = scanActive ? "ACTIVE" : scanCd > 0 ? `${Math.ceil(scanCd)}s` : "READY";
+
+    // Context Interact Prompt (E-Web Turret)
+    const prompt = this.$("#interact-prompt");
+    if (this.interactive.mountedTurret) {
+      prompt.textContent = "[E] Dismount E-Web Turret";
+      prompt.classList.remove("hidden");
+    } else {
+      const nearTurret = this.interactive.nearestTurret(this.feet);
+      if (nearTurret) {
+        prompt.textContent = "[E] Mount E-Web Repeating Blaster Turret";
+        prompt.classList.remove("hidden");
+      } else {
+        prompt.classList.add("hidden");
       }
     }
-    const projected = target.clone().project(this.camera);
-    const behind = projected.z > 1;
-    let sx = (projected.x * .5 + .5) * innerWidth, sy = (-projected.y * .5 + .5) * innerHeight;
-    if (behind) { sx = innerWidth - sx; sy = innerHeight - 60; }
-    sx = THREE.MathUtils.clamp(sx, 40, innerWidth - 40);
-    sy = THREE.MathUtils.clamp(sy, 90, innerHeight - 60);
-    marker.style.transform = `translate(${sx}px, ${sy}px) translate(-50%, -50%)`;
-    marker.classList.toggle("enemy", p.state === "fight");
-    const distance = Math.hypot(this.feet.x - target.x, this.feet.z - target.z);
-    this.$("#marker-dist").textContent = `${Math.round(distance)} m`;
-    marker.style.opacity = this.scope > .5 ? "0" : this.ads > .5 || (p.state === "capture" && distance < 4.4) ? ".25" : "1";
 
-    // Reticle spread and enemy highlight.
+    // Reload / Heat Bar
+    const reloadBar = this.$("#reload-bar");
+    const spec = WEAPON_SPECS[this.activeWeapon];
+    if (this.interactive.mountedTurret) {
+      reloadBar.classList.add("show", "heat");
+      (reloadBar.firstElementChild as HTMLElement).style.width = `${this.interactive.mountedTurret.heat * 100}%`;
+      this.updateHud();
+    } else if (spec.usesHeat) {
+      reloadBar.classList.toggle("show", this.z6Heat > 0.01);
+      reloadBar.classList.add("heat");
+      (reloadBar.firstElementChild as HTMLElement).style.width = `${this.z6Heat * 100}%`;
+      this.updateHud();
+    } else {
+      reloadBar.classList.remove("heat");
+      reloadBar.classList.toggle("show", this.reloadStart >= 0);
+      if (this.reloadStart >= 0) {
+        (reloadBar.firstElementChild as HTMLElement).style.width = `${Math.min(1, (this.time - this.reloadStart) / spec.reloadTime) * 100}%`;
+      }
+    }
+
+    // Reticle spread & target highlight
     const reticle = this.$("#reticle");
     const moving = Math.min(1, Math.hypot(this.velocity.x, this.velocity.z) / 4.6);
     const gap = 6 + (moving * 9 + this.bloomSpread * 6 + (this.grounded ? 0 : 14)) * (1 - this.ads * .7);
@@ -1618,12 +2457,14 @@ export class KaminoGame {
     this.raycaster.setFromCamera(new THREE.Vector2(), this.camera);
     this.raycaster.far = 120;
     this.raycaster.firstHitOnly = true;
-    const look = this.raycaster.intersectObjects([...this.battle.targetMeshes, ...this.world.shootables], false)[0];
-    reticle.classList.toggle("enemy", Boolean(look?.object.userData.actor));
+    const look = this.raycaster.intersectObjects([...this.battle.targetMeshes, ...this.interactive.shootables, ...this.world.shootables], false)[0];
+    reticle.classList.toggle("enemy", Boolean(look?.object.userData.actor || look?.object.userData.destructible));
 
-    const reloadBar = this.$("#reload-bar");
-    reloadBar.classList.toggle("show", this.reloadStart >= 0);
-    if (this.reloadStart >= 0) (reloadBar.firstElementChild as HTMLElement).style.width = `${Math.min(1, (this.time - this.reloadStart) / RELOAD_TIME) * 100}%`;
+    // Visor Tactical Scan screen-space tags
+    this.updateScanTags(scanActive);
+
+    // Circular Helmet Motion Radar
+    this.renderRadar(objectiveTarget);
 
     this.hitMarkerTimer -= delta;
     if (this.hitMarkerTimer <= 0) this.$("#hit-marker").className = "";
@@ -1637,18 +2478,185 @@ export class KaminoGame {
         radio.querySelector(".radio-from")!.textContent = next.from;
         radio.querySelector("p")!.textContent = next.text;
         radio.classList.add("show");
-        this.radioTimer = 2.2 + next.text.length * .045;
+        this.radioTimer = 2.2 + next.text.length * .042;
         this.audio.ui("beep");
       } else radio.classList.remove("show");
     }
-    if (p.state === "capture") this.updateCaptureVisual();
   }
 
-  private hitMarker(kind: "hit" | "head" | "kill"): void {
+  private updateScanTags(active: boolean): void {
+    const container = this.$("#scan-tags");
+    if (!active) {
+      if (container.childElementCount > 0) container.innerHTML = "";
+      return;
+    }
+    const items: Array<{ x: number; y: number; text: string; cls: string }> = [];
+    const proj = new THREE.Vector3();
+    for (const actor of this.battle.actors) {
+      if (!actor.alive || actor.team !== "separatist") continue;
+      if (actor.position.distanceTo(this.feet) > 85) continue;
+      proj.copy(actor.position).setY(actor.position.y + actor.height + .35).project(this.camera);
+      if (proj.z > 1) continue;
+      const sx = (proj.x * .5 + .5) * innerWidth;
+      const sy = (-proj.y * .5 + .5) * innerHeight;
+      if (sx < 20 || sx > innerWidth - 20 || sy < 20 || sy > innerHeight - 20) continue;
+      const label = actor.kind === "b2_boss" ? "COMMANDER" : actor.kind === "droideka" ? "DROIDEKA" : actor.kind === "bx_commando" ? "COMMANDO" : actor.kind === "b1_sniper" ? "MARKSMAN" : actor.kind === "aqua" ? "AQUA" : actor.kind === "b2" ? "B2 SUPER" : "B1";
+      items.push({ x: sx, y: sy, text: label, cls: "scan-tag" });
+    }
+    for (const prop of this.interactive.props) {
+      if (!prop.alive || prop.spec.kind !== "canister") continue;
+      if (prop.worldPos.distanceTo(this.feet) > 65) continue;
+      proj.copy(prop.worldPos).setY(prop.worldPos.y + .7).project(this.camera);
+      if (proj.z > 1) continue;
+      const sx = (proj.x * .5 + .5) * innerWidth;
+      const sy = (-proj.y * .5 + .5) * innerHeight;
+      if (sx < 20 || sx > innerWidth - 20 || sy < 20 || sy > innerHeight - 20) continue;
+      items.push({ x: sx, y: sy, text: "TIBANNA", cls: "scan-tag fuel" });
+    }
+    container.innerHTML = items.slice(0, 18)
+      .map((it) => `<div class="${it.cls}" style="left:${it.x.toFixed(0)}px;top:${it.y.toFixed(0)}px">${it.text}</div>`)
+      .join("");
+  }
+
+  private renderRadar(objective: THREE.Vector3 | null): void {
+    const ctx = this.radarCtx;
+    const size = 124;
+    const cx = size / 2;
+    const cy = size / 2;
+    const maxR = 54;
+    const range = 52; // meters represented by radar radius
+
+    ctx.clearRect(0, 0, size, size);
+
+    // Concentric range rings & crosshairs
+    ctx.strokeStyle = "rgba(111, 216, 255, 0.2)";
+    ctx.lineWidth = 1;
+    for (const frac of [0.35, 0.68, 1]) {
+      ctx.beginPath();
+      ctx.arc(cx, cy, maxR * frac, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(cx - maxR, cy); ctx.lineTo(cx + maxR, cy);
+    ctx.moveTo(cx, cy - maxR); ctx.lineTo(cx, cy + maxR);
+    ctx.stroke();
+
+    // Forward field-of-view wedge
+    ctx.fillStyle = "rgba(111, 216, 255, 0.08)";
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.arc(cx, cy, maxR, -Math.PI * 0.72, -Math.PI * 0.28);
+    ctx.closePath();
+    ctx.fill();
+
+    // Camera forward projected onto XZ plane
+    const forward = new THREE.Vector3();
+    this.camera.getWorldDirection(forward);
+    const fx = forward.x, fz = forward.z;
+    const flen = Math.hypot(fx, fz) || 1;
+    const nfx = fx / flen, nfz = fz / flen;
+    const nrx = -nfz, nrz = nfx; // player right vector
+
+    const toRadar = (wx: number, wz: number): [number, number, number] => {
+      const dx = wx - this.feet.x;
+      const dz = wz - this.feet.z;
+      const localForward = dx * nfx + dz * nfz;
+      const localRight = dx * nrx + dz * nrz;
+      const dist = Math.hypot(localForward, localRight);
+      const scale = maxR / range;
+      return [cx + localRight * scale, cy - localForward * scale, dist];
+    };
+
+    // Emplaced E-Web Turrets (small cyan squares)
+    ctx.fillStyle = "rgba(111, 216, 255, 0.75)";
+    for (const turret of this.interactive.turrets) {
+      const [rx, ry, dist] = toRadar(turret.root.position.x, turret.root.position.z);
+      if (dist > range) continue;
+      ctx.fillRect(rx - 2.5, ry - 2.5, 5, 5);
+    }
+
+    // Volatile Tibanna Canisters (tiny amber ticks)
+    ctx.fillStyle = "rgba(255, 179, 92, 0.7)";
+    for (const prop of this.interactive.props) {
+      if (!prop.alive || prop.spec.kind !== "canister") continue;
+      const [rx, ry, dist] = toRadar(prop.worldPos.x, prop.worldPos.z);
+      if (dist > range) continue;
+      ctx.fillRect(rx - 1.5, ry - 1.5, 3, 3);
+    }
+
+    // Actors (Allies in cyan, Droids in red/amber, Boss as large diamond)
+    for (const actor of this.battle.actors) {
+      if (!actor.alive) continue;
+      const [rx, ry, dist] = toRadar(actor.position.x, actor.position.z);
+      if (dist > range) continue;
+      if (actor.team === "republic") {
+        ctx.fillStyle = "#6fd8ff";
+        ctx.beginPath();
+        ctx.arc(rx, ry, 2.7, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (actor.kind === "b2_boss") {
+        ctx.fillStyle = "#ff4228";
+        ctx.strokeStyle = "#ffd166";
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(rx, ry - 5.5);
+        ctx.lineTo(rx + 5.5, ry);
+        ctx.lineTo(rx, ry + 5.5);
+        ctx.lineTo(rx - 5.5, ry);
+        ctx.closePath();
+        ctx.fill();
+        ctx.stroke();
+      } else if (actor.kind === "droideka" || actor.kind === "bx_commando" || actor.kind === "b2") {
+        ctx.fillStyle = "#ff5c45";
+        ctx.beginPath();
+        ctx.arc(rx, ry, 3.3, 0, Math.PI * 2);
+        ctx.fill();
+        if (actor.shield > 0) {
+          ctx.strokeStyle = "#6fd8ff";
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.arc(rx, ry, 5, 0, Math.PI * 2);
+          ctx.stroke();
+        }
+      } else {
+        ctx.fillStyle = "rgba(255, 92, 69, 0.9)";
+        ctx.beginPath();
+        ctx.arc(rx, ry, 2.2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Objective rim indicator
+    if (objective) {
+      const [ox, oy, dist] = toRadar(objective.x, objective.z);
+      const vx = ox - cx, vy = oy - cy;
+      const vl = Math.hypot(vx, vy) || 1;
+      const clampedR = Math.min(maxR, (dist / range) * maxR);
+      const px = cx + (vx / vl) * clampedR;
+      const py = cy + (vy / vl) * clampedR;
+      ctx.strokeStyle = "#ffb35c";
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.arc(px, py, 3.6, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // Player chevron at center
+    ctx.fillStyle = "#ffffff";
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - 4.5);
+    ctx.lineTo(cx + 3.5, cy + 3.5);
+    ctx.lineTo(cx, cy + 1.5);
+    ctx.lineTo(cx - 3.5, cy + 3.5);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  private hitMarker(kind: "hit" | "head" | "kill" | "shield"): void {
     const marker = this.$("#hit-marker");
     marker.className = `show ${kind === "hit" ? "" : kind}`;
-    this.hitMarkerTimer = kind === "kill" ? .3 : .12;
-    if (kind !== "kill") this.audio.ui(kind === "head" ? "headshot" : "hit");
+    this.hitMarkerTimer = kind === "kill" ? .3 : .13;
+    if (kind !== "kill" && kind !== "shield") this.audio.ui(kind === "head" ? "headshot" : "hit");
   }
 
   private killfeed(html: string, kind: string): void {

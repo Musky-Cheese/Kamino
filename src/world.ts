@@ -20,6 +20,7 @@ export type Door = {
   panels: Array<{ mesh: THREE.Mesh; closedX: number; slide: number }>;
   lamp: THREE.MeshStandardMaterial;
   blocker: Blocker;
+  closedTop: number;
   open: number;
   opening: boolean;
 };
@@ -397,7 +398,7 @@ export class World {
     this.batcher.place(new THREE.BoxGeometry(width * .6, .12, thickness + .08), lamp, { x, y: height + .25, z }, undefined, undefined, { cast: false, shoot: false });
     for (const s of [-1, 1]) this.box(this.m.trim, x + s * (width / 2 + .12), height / 2, z, .24, height, thickness + .12, { shoot: false });
     const blocker = this.nav.addBox(x, z, width, thickness + .2, 0, height);
-    const door: Door = { from, position: new THREE.Vector3(x, height / 2, z), panels, lamp, blocker, open: 0, opening: false };
+    const door: Door = { from, position: new THREE.Vector3(x, height / 2, z), panels, lamp, blocker, closedTop: height, open: 0, opening: false };
     this.doors.push(door);
     return door;
   }
@@ -410,8 +411,39 @@ export class World {
     door.blocker.top = -1;
     door.lamp.emissive.set(0x4fdcff);
     door.lamp.emissiveIntensity = 3;
-    if (instant) door.open = .999;
+    if (instant) {
+      door.open = 1;
+      for (const panel of door.panels) {
+        panel.mesh.position.x = panel.closedX + panel.slide;
+        panel.mesh.visible = false;
+        const index = this.batcher.shootables.indexOf(panel.mesh);
+        if (index >= 0) this.batcher.shootables.splice(index, 1);
+      }
+    }
     return door;
+  }
+
+  /** Close all blast doors back to initial state (used on in-memory restart or checkpoint load). */
+  resetDoors(): void {
+    for (const door of this.doors) {
+      door.opening = false;
+      door.open = 0;
+      door.blocker.top = door.closedTop;
+      door.lamp.emissive.set(0xff3020);
+      door.lamp.emissiveIntensity = 4;
+      for (const panel of door.panels) {
+        panel.mesh.position.x = panel.closedX;
+        panel.mesh.visible = true;
+        if (!this.batcher.shootables.includes(panel.mesh)) this.batcher.shootables.push(panel.mesh);
+      }
+    }
+  }
+
+  /** Release all cover slot reservations and hide sector capture markers. */
+  resetCoverAndMarkers(): void {
+    for (const list of this.enemyCover) for (const cover of list) cover.taken = false;
+    for (const list of this.allyCover) for (const cover of list) cover.taken = false;
+    for (const marker of this.captureMarkers) marker.group.visible = false;
   }
 
   private updateDoors(delta: number): void {

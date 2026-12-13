@@ -1,6 +1,17 @@
 import * as THREE from "three";
 
-export type BlasterVoice = "player" | "clone" | "droid" | "super";
+export type BlasterVoice =
+  | "player"
+  | "carbine"
+  | "rotary"
+  | "turret"
+  | "clone"
+  | "droid"
+  | "super"
+  | "sniper"
+  | "droideka"
+  | "commando"
+  | "boss";
 export type DroidLine = "roger" | "retreat" | "uhoh";
 
 /**
@@ -277,49 +288,82 @@ export class GameAudio {
   }
 
   blaster(voice: BlasterVoice, position: THREE.Vector3 | null): void {
-    if (this.activeShots >= MAX_SHOTS && voice !== "player") return;
-    const out = this.spatial(position, voice === "player" ? 80 : 70, .3);
+    const isPlayer = voice === "player" || voice === "carbine" || voice === "rotary" || voice === "turret";
+    if (this.activeShots >= MAX_SHOTS && !isPlayer) return;
+    const out = this.spatial(position, isPlayer || voice === "boss" ? 95 : 70, .32);
     if (!out) return;
-    // Under load, distant shots give way so the nearby ones stay clear.
-    if (this.activeShots >= MAX_SHOTS / 2 && voice !== "player" && (out as GainNode).gain.value < .25) return;
+    if (this.activeShots >= MAX_SHOTS / 2 && !isPlayer && (out as GainNode).gain.value < .25) return;
     const ctx = this.ctx!;
     const t = ctx.currentTime;
-    // Clones and the player fire the DC-15 recording; B1 rifles the E-5 one, B2 wrist guns the same pitched down.
-    const [rate, level] = { player: [1, .55], clone: [1.05, .42], droid: [1, .48], super: [.8, .55] }[voice];
-    const shot = this.sample(voice === "droid" || voice === "super" ? "droidBlaster" : "blaster", out, rate, level, 0, .14);
+    const sep = voice === "droid" || voice === "super" || voice === "sniper" || voice === "droideka" || voice === "commando" || voice === "boss";
+    const [rate, level] = ({
+      player: [1.0, .55],
+      carbine: [1.22, .48],
+      rotary: [0.86, .48],
+      turret: [0.64, .65],
+      clone: [1.05, .42],
+      droid: [1.0, .48],
+      super: [0.8, .55],
+      sniper: [1.38, .62],
+      droideka: [0.68, .6],
+      commando: [1.14, .52],
+      boss: [0.58, .7],
+    } as Record<BlasterVoice, [number, number]>)[voice];
+    const shot = this.sample(sep ? "droidBlaster" : "blaster", out, rate, level, 0, voice === "rotary" ? .09 : .14);
     if (shot) {
       this.activeShots++;
       shot.onended = () => this.activeShots--;
-      // A sharp muzzle crack on top of the bolt, and some weight under the heavier guns.
+      // Sharp muzzle transient crack + mechanical snap
       const crack = this.noiseSource();
       const hp = ctx.createBiquadFilter();
       hp.type = "highpass";
-      hp.frequency.value = 3000;
+      hp.frequency.value = voice === "carbine" ? 3600 : voice === "turret" || voice === "boss" ? 1800 : 3000;
       crack.connect(hp);
-      this.envelope(hp, .08, .001, .025).connect(out);
-      crack.start(t, Math.random()); crack.stop(t + .05);
-      if (voice === "player" || voice === "super") {
+      this.envelope(hp, voice === "turret" ? .14 : .085, .001, .028).connect(out);
+      crack.start(t, Math.random()); crack.stop(t + .055);
+      // Heavy low-end plasma body punch for realistic weapon weight
+      if (isPlayer || voice === "super" || voice === "droideka" || voice === "boss" || voice === "sniper") {
         const body = ctx.createOscillator();
-        body.frequency.setValueAtTime(130, t);
-        body.frequency.exponentialRampToValueAtTime(48, t + .08);
-        this.envelope(body, voice === "player" ? .35 : .25, .002, .09).connect(out);
-        body.start(t); body.stop(t + .12);
+        body.type = voice === "droideka" || voice === "boss" ? "sawtooth" : "sine";
+        const f0 = voice === "turret" || voice === "boss" ? 115 : voice === "droideka" ? 160 : voice === "carbine" ? 155 : 132;
+        const f1 = voice === "turret" || voice === "boss" ? 34 : 46;
+        body.frequency.setValueAtTime(f0, t);
+        body.frequency.exponentialRampToValueAtTime(f1, t + .095);
+        const punchGain = voice === "turret" || voice === "boss" ? .48 : voice === "rotary" ? .36 : voice === "player" ? .35 : .26;
+        this.envelope(body, punchGain, .002, .1).connect(out);
+        body.start(t); body.stop(t + .13);
+      }
+      // Subtle rotary barrel click on Z-6
+      if (voice === "rotary") {
+        const mech = ctx.createOscillator();
+        mech.type = "triangle";
+        mech.frequency.setValueAtTime(640, t);
+        mech.frequency.exponentialRampToValueAtTime(240, t + .022);
+        this.envelope(mech, .09, .001, .025).connect(out);
+        mech.start(t); mech.stop(t + .03);
       }
       return;
     }
-    const settings = {
+    const settings = ({
       player: { f0: 1950, f1: 230, dur: .24, gain: .32, detune: .503 },
+      carbine: { f0: 2250, f1: 310, dur: .18, gain: .28, detune: .498 },
+      rotary: { f0: 1550, f1: 190, dur: .19, gain: .32, detune: .507 },
+      turret: { f0: 1100, f1: 120, dur: .3, gain: .38, detune: .51 },
       clone: { f0: 1750, f1: 210, dur: .24, gain: .3, detune: .497 },
       droid: { f0: 1250, f1: 170, dur: .27, gain: .3, detune: .51 },
       super: { f0: 880, f1: 140, dur: .2, gain: .32, detune: .52 },
-    }[voice];
+      sniper: { f0: 2600, f1: 240, dur: .32, gain: .34, detune: .501 },
+      droideka: { f0: 760, f1: 115, dur: .22, gain: .35, detune: .52 },
+      commando: { f0: 1500, f1: 220, dur: .2, gain: .3, detune: .504 },
+      boss: { f0: 640, f1: 95, dur: .32, gain: .38, detune: .52 },
+    } as Record<BlasterVoice, { f0: number; f1: number; dur: number; gain: number; detune: number }>)[voice];
     const jitter = 1 + (Math.random() - .5) * .08;
     const filter = ctx.createBiquadFilter();
     filter.type = "lowpass";
     filter.Q.value = 3;
     filter.frequency.setValueAtTime(7000, t);
     filter.frequency.exponentialRampToValueAtTime(700, t + settings.dur);
-    for (const [type, ratio, level] of [["sawtooth", 1, 1], ["square", settings.detune, .5]] as const) {
+    for (const [type, ratio, lvl] of [["sawtooth", 1, 1], ["square", settings.detune, .5]] as const) {
       const osc = ctx.createOscillator();
       osc.type = type;
       osc.frequency.setValueAtTime(settings.f0 * ratio * jitter, t);
@@ -330,7 +374,7 @@ export class GameAudio {
       depth.gain.value = settings.f0 * .18 * ratio;
       mod.connect(depth).connect(osc.frequency);
       const level_ = ctx.createGain();
-      level_.gain.value = level;
+      level_.gain.value = lvl;
       osc.connect(level_).connect(filter);
       osc.start(t); osc.stop(t + settings.dur + .02);
       mod.start(t); mod.stop(t + settings.dur + .02);
@@ -416,6 +460,231 @@ export class GameAudio {
     thump.frequency.exponentialRampToValueAtTime(28, t + .6);
     this.envelope(thump, .9 * size, .003, .7).connect(out);
     thump.start(t); thump.stop(t + .8);
+  }
+
+  /** EMP "Droid Popper" ion detonation: sub-bass discharge + high-voltage electric arc crackle. */
+  empBlast(position: THREE.Vector3): void {
+    const out = this.spatial(position, 90, .4);
+    if (!out) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const drop = ctx.createOscillator();
+    drop.type = "sawtooth";
+    drop.frequency.setValueAtTime(340, t);
+    drop.frequency.exponentialRampToValueAtTime(36, t + .55);
+    const lp = ctx.createBiquadFilter();
+    lp.type = "lowpass"; lp.frequency.setValueAtTime(1600, t); lp.frequency.exponentialRampToValueAtTime(140, t + .55);
+    drop.connect(lp);
+    this.envelope(lp, .9, .004, .65).connect(out);
+    drop.start(t); drop.stop(t + .7);
+
+    const crackle = this.noiseSource();
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass"; bp.frequency.value = 3400; bp.Q.value = 2.4;
+    crackle.connect(bp);
+    this.envelope(bp, .55, .002, .45).connect(out);
+    crackle.start(t, Math.random()); crackle.stop(t + .55);
+
+    for (let i = 0; i < 4; i++) {
+      const at = .04 + i * .075;
+      const zap = ctx.createOscillator();
+      zap.type = "square";
+      zap.frequency.setValueAtTime(1600 + Math.random() * 1400, t + at);
+      zap.frequency.exponentialRampToValueAtTime(320, t + at + .06);
+      this.envelope(zap, .16, .001, .065, at).connect(out);
+      zap.start(t + at); zap.stop(t + at + .08);
+    }
+  }
+
+  /** Bolt splashing against a Droideka or Boss deflector shield. */
+  shieldHit(position: THREE.Vector3): void {
+    const out = this.spatial(position, 45, .2);
+    if (!out) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(780 + Math.random() * 240, t);
+    osc.frequency.exponentialRampToValueAtTime(240, t + .14);
+    this.envelope(osc, .28, .002, .15).connect(out);
+    osc.start(t); osc.stop(t + .18);
+  }
+
+  /** Deflector shield generator overloading and collapsing. */
+  shieldBreak(position: THREE.Vector3): void {
+    const out = this.spatial(position, 65, .35);
+    if (!out) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    for (const [f0, f1, delay] of [[1400, 120, 0], [920, 85, .04]] as const) {
+      const osc = ctx.createOscillator();
+      osc.type = "sawtooth";
+      osc.frequency.setValueAtTime(f0, t + delay);
+      osc.frequency.exponentialRampToValueAtTime(f1, t + delay + .42);
+      const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 2600;
+      osc.connect(lp);
+      this.envelope(lp, .34, .003, .45, delay).connect(out);
+      osc.start(t + delay); osc.stop(t + delay + .5);
+    }
+    const shatter = this.noiseSource();
+    const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 2200;
+    shatter.connect(hp);
+    this.envelope(hp, .3, .002, .22).connect(out);
+    shatter.start(t, Math.random()); shatter.stop(t + .28);
+  }
+
+  /** B2-HA wrist rocket ignition whoosh. */
+  rocketLaunch(position: THREE.Vector3): void {
+    const out = this.spatial(position, 110, .35);
+    if (!out) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const roar = this.noiseSource(this.brown);
+    const bp = ctx.createBiquadFilter();
+    bp.type = "bandpass"; bp.Q.value = 1.4;
+    bp.frequency.setValueAtTime(520, t);
+    bp.frequency.exponentialRampToValueAtTime(1600, t + .35);
+    roar.connect(bp);
+    this.envelope(bp, .85, .01, .55).connect(out);
+    roar.start(t, Math.random()); roar.stop(t + .65);
+    const whistle = ctx.createOscillator();
+    whistle.type = "sawtooth";
+    whistle.frequency.setValueAtTime(420, t);
+    whistle.frequency.exponentialRampToValueAtTime(980, t + .32);
+    this.envelope(whistle, .12, .01, .35).connect(out);
+    whistle.start(t); whistle.stop(t + .4);
+  }
+
+  /** Z-6 Rotary or E-Web turret pressurized heat-vent hiss. */
+  heatVent(): void {
+    const out = this.spatial(null);
+    if (!out) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const hiss = this.noiseSource();
+    const hp = ctx.createBiquadFilter();
+    hp.type = "bandpass"; hp.Q.value = 1.1;
+    hp.frequency.setValueAtTime(3800, t);
+    hp.frequency.exponentialRampToValueAtTime(1100, t + .65);
+    hiss.connect(hp);
+    this.envelope(hp, .26, .015, .65).connect(out);
+    hiss.start(t, Math.random()); hiss.stop(t + .75);
+  }
+
+  /** Z-6 rotary electric motor spin whine pulse. */
+  rotaryWhir(spin: number): void {
+    const out = this.spatial(null);
+    if (!out) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(160 + spin * 280, t);
+    osc.frequency.linearRampToValueAtTime(220 + spin * 340, t + .12);
+    const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 1100;
+    osc.connect(lp);
+    this.envelope(lp, .07, .01, .11).connect(out);
+    osc.start(t); osc.stop(t + .14);
+  }
+
+  /** Clone Bacta stim pressurized hiss & harmonic chime. */
+  bacta(): void {
+    const out = this.spatial(null);
+    if (!out) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const hiss = this.noiseSource();
+    const hp = ctx.createBiquadFilter(); hp.type = "highpass"; hp.frequency.value = 2600;
+    hiss.connect(hp);
+    this.envelope(hp, .22, .008, .28).connect(out);
+    hiss.start(t, Math.random()); hiss.stop(t + .35);
+    [520, 780, 1040].forEach((freq, i) => {
+      const osc = ctx.createOscillator();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, t + i * .07);
+      this.envelope(osc, .08, .005, .24, i * .07).connect(out);
+      osc.start(t + i * .07); osc.stop(t + i * .07 + .3);
+    });
+  }
+
+  /** Phase I Helmet macrobinocular / tactical visor scan pulse. */
+  visorScan(): void {
+    const out = this.spatial(null);
+    if (!out) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(420, t);
+    osc.frequency.exponentialRampToValueAtTime(1480, t + .28);
+    this.envelope(osc, .11, .01, .32).connect(out);
+    osc.start(t); osc.stop(t + .38);
+  }
+
+  /** Crisp helmet commlink chirp when issuing a squad command. */
+  squadOrder(): void {
+    const out = this.spatial(null);
+    if (!out) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    for (const [f, at] of [[1120, 0], [1560, .06]] as const) {
+      const osc = ctx.createOscillator();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(f, t + at);
+      this.envelope(osc, .075, .002, .055, at).connect(out);
+      osc.start(t + at); osc.stop(t + at + .07);
+    }
+  }
+
+  /** Armored weapon swap metallic latch & power-cell prime. */
+  weaponSwap(): void {
+    const out = this.spatial(null);
+    if (!out) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const clack = this.noiseSource();
+    const bp = ctx.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = 1800; bp.Q.value = 2;
+    clack.connect(bp);
+    this.envelope(bp, .16, .002, .055).connect(out);
+    clack.start(t, Math.random()); clack.stop(t + .08);
+    const prime = ctx.createOscillator();
+    prime.type = "triangle";
+    prime.frequency.setValueAtTime(260, t + .05);
+    prime.frequency.exponentialRampToValueAtTime(520, t + .14);
+    this.envelope(prime, .06, .004, .1, .05).connect(out);
+    prime.start(t + .05); prime.stop(t + .18);
+  }
+
+  /** E-Web turret mount/dismount mechanical latch. */
+  turretMount(mounting: boolean): void {
+    const out = this.spatial(null);
+    if (!out) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(mounting ? 180 : 340, t);
+    osc.frequency.exponentialRampToValueAtTime(mounting ? 420 : 140, t + .18);
+    const lp = ctx.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 900;
+    osc.connect(lp);
+    this.envelope(lp, .15, .005, .2).connect(out);
+    osc.start(t); osc.stop(t + .25);
+  }
+
+  /** Field supply pickup sound. */
+  pickup(kind: "bacta" | "tibanna"): void {
+    if (kind === "bacta") { this.bacta(); return; }
+    const out = this.spatial(null);
+    if (!out) return;
+    const ctx = this.ctx!;
+    const t = ctx.currentTime;
+    for (const [f, at] of [[440, 0], [660, .065], [990, .13]] as const) {
+      const osc = ctx.createOscillator();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(f, t + at);
+      this.envelope(osc, .07, .002, .1, at).connect(out);
+      osc.start(t + at); osc.stop(t + at + .13);
+    }
   }
 
   thunder(distance: number, strength: number): void {

@@ -481,6 +481,7 @@ function b2Rig(t: Template): Rig {
 
 /** A rig built from the loaded model for `kind`, or null to fall back to the procedural one. */
 export function buildModelRig(kind: ActorKind): Rig | null {
+  if (kind !== "b1" && kind !== "b2" && kind !== "clone") return null;
   const t = template(kind);
   if (!t) return null;
   return kind === "b2" ? b2Rig(t) : humanoidRig(kind, t);

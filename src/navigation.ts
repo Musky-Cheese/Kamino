@@ -19,8 +19,10 @@ export class Navigation {
   readonly blockers: Blocker[] = [];
   readonly roofs: Roof[] = [];
 
-  addCircle(x: number, z: number, r: number, top: number): void {
-    this.blockers.push({ kind: "circle", x, z, r, top });
+  addCircle(x: number, z: number, r: number, top: number): Blocker {
+    const blocker: Blocker = { kind: "circle", x, z, r, top };
+    this.blockers.push(blocker);
+    return blocker;
   }
 
   /** Returns the blocker so doors can switch it off (top below the floor) when they open. */

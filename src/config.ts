@@ -173,15 +173,153 @@ export const LANDER = { x: 2, z: -90, ramp: v(2, -75) };
 
 export const PLAYER_START = new THREE.Vector3(5, 0, 74.5);
 
-export type PhaseSpec = { enemyZone: number; quota: number; maxAlive: number; superDroids: number; initial: number };
+export type GameMode = "campaign" | "waves";
+export type WeaponId = "dc15a" | "dc15s" | "z6";
+export type SquadOrder = "follow" | "hold" | "assault";
+
+export type PhaseSpec = {
+  enemyZone: number;
+  quota: number;
+  maxAlive: number;
+  superDroids: number;
+  snipers: number;
+  aquaDroids: number;
+  droidekas: number;
+  commandos: number;
+  boss?: boolean;
+  initial: number;
+};
 
 export const PHASES: PhaseSpec[] = [
-  { enemyZone: 1, quota: 14, maxAlive: 7, superDroids: 0, initial: 7 },
-  { enemyZone: 2, quota: 20, maxAlive: 9, superDroids: 2, initial: 7 },
-  { enemyZone: 3, quota: 30, maxAlive: 12, superDroids: 5, initial: 10 },
-  { enemyZone: 4, quota: 18, maxAlive: 9, superDroids: 3, initial: 8 },
-  { enemyZone: 5, quota: 16, maxAlive: 7, superDroids: 2, initial: 6 },
-  { enemyZone: 6, quota: 24, maxAlive: 10, superDroids: 5, initial: 9 },
+  { enemyZone: 1, quota: 14, maxAlive: 7, superDroids: 0, snipers: 2, aquaDroids: 2, droidekas: 0, commandos: 0, initial: 7 },
+  { enemyZone: 2, quota: 20, maxAlive: 9, superDroids: 2, snipers: 2, aquaDroids: 3, droidekas: 1, commandos: 0, initial: 8 },
+  { enemyZone: 3, quota: 28, maxAlive: 12, superDroids: 4, snipers: 3, aquaDroids: 4, droidekas: 2, commandos: 0, initial: 10 },
+  { enemyZone: 4, quota: 20, maxAlive: 9, superDroids: 2, snipers: 2, aquaDroids: 2, droidekas: 1, commandos: 3, initial: 8 },
+  { enemyZone: 5, quota: 18, maxAlive: 8, superDroids: 2, snipers: 1, aquaDroids: 0, droidekas: 1, commandos: 4, initial: 7 },
+  { enemyZone: 6, quota: 22, maxAlive: 10, superDroids: 3, snipers: 2, aquaDroids: 2, droidekas: 2, commandos: 3, boss: true, initial: 8 },
+];
+
+export type CheckpointSpec = {
+  phase: number;
+  label: string;
+  feet: [number, number];
+  allies: Array<[number, number]>;
+  allyZone: number;
+  copy: string;
+};
+
+export const CHECKPOINTS: CheckpointSpec[] = [
+  {
+    phase: 0, label: "Sector A · Aurek Landing Pad (Full Campaign)",
+    feet: [5, 74.5], allies: [[-2, 67], [2.5, 67.5], [-3.5, 71], [8.5, 68.5]], allyZone: 0,
+    copy: "Separatist forces have breached Tipoca City in an assault on the clone DNA chambers. Lead your squad across the storm-lashed bridges, break their beachhead at Dorn, and retake the Cloning Hall.",
+  },
+  {
+    phase: 1, label: "Sector B · Besh Junction Secured",
+    feet: [0, 22], allies: [[-3, 21], [3, 21], [-5, 19], [5, 19]], allyZone: 1,
+    copy: "Besh Junction is back under Republic control. Push across the exposed bridge into Cresh Plaza—Aqua Droids and a Droideka unit are digging in around the central dais.",
+  },
+  {
+    phase: 2, label: "Sector C · Cresh Plaza Secured",
+    feet: [-4, -22], allies: [[-7, -23], [-1, -23], [-8, -26], [1, -26]], allyZone: 2,
+    copy: "Cresh Plaza holds. Ahead lies Dorn Landing Platform where a Separatist C-9979 lander is unloading heavy battle droids. Break their beachhead.",
+  },
+  {
+    phase: 3, label: "Sector D · Tipoca Facility Breach",
+    feet: [2, -120], allies: [[-1, -119], [5, -120], [-3, -123], [7, -124]], allyZone: 4,
+    copy: "Dorn is secure, but surviving CIS squads and BX-Series Commando Droids have sealed themselves inside Tipoca City. Clear the facility room by room.",
+  },
+  {
+    phase: 4, label: "Sector E · Security Corridor Approach",
+    feet: [2, -150], allies: [[-1, -149], [5, -150], [-2, -153], [6, -153]], allyZone: 4,
+    copy: "The facility lobby is clear. BX Commando Droids are holding the tight security corridor ahead—switch to your DC-15S carbine for close quarters.",
+  },
+  {
+    phase: 5, label: "Sector G · Cloning Hall Last Stand",
+    feet: [2, -186], allies: [[0, -183], [4, -183], [-1, -188], [5, -188]], allyZone: 5,
+    copy: "The corridor is ours. A heavy B2-HA Siege Commander and its escort have fortified the Cloning Hall. Protect the growth tanks and break the invasion.",
+  },
+];
+
+export type TurretSpec = { id: string; zone: number; x: number; z: number; yaw: number };
+
+export const TURRETS: TurretSpec[] = [
+  { id: "turret-b", zone: 1, x: 0.4, z: 26.5, yaw: Math.PI },
+  { id: "turret-c", zone: 2, x: -10.5, z: -19.5, yaw: Math.PI - 0.18 },
+  { id: "turret-d1", zone: 3, x: -11.5, z: -65.5, yaw: Math.PI + 0.15 },
+  { id: "turret-d2", zone: 3, x: 15.5, z: -72, yaw: Math.PI - 0.35 },
+  { id: "turret-g", zone: 6, x: 2, z: -209.5, yaw: Math.PI },
+];
+
+export type DestructibleSpec = {
+  kind: "canister" | "supply_crate" | "shield_barricade";
+  zone: number;
+  x: number;
+  z: number;
+  rotation?: number;
+};
+
+export const DESTRUCTIBLES: DestructibleSpec[] = [
+  // Volatile Tibanna Fuel Canisters positioned tactically near droid cover
+  { kind: "canister", zone: 1, x: -5.8, z: 12.2 },
+  { kind: "canister", zone: 1, x: 7.4, z: 14.2 },
+  { kind: "canister", zone: 2, x: -10.2, z: -35.2 },
+  { kind: "canister", zone: 2, x: 3.4, z: -33.2 },
+  { kind: "canister", zone: 3, x: -4.8, z: -70.5 },
+  { kind: "canister", zone: 3, x: 11.8, z: -73.8 },
+  { kind: "canister", zone: 3, x: -12.5, z: -93.2 },
+  { kind: "canister", zone: 3, x: 12.5, z: -93.2 },
+  { kind: "canister", zone: 4, x: -6.8, z: -145.5 },
+  { kind: "canister", zone: 4, x: 10.8, z: -145.5 },
+  { kind: "canister", zone: 5, x: 0.2, z: -173.5 },
+  { kind: "canister", zone: 5, x: 3.6, z: -188.5 },
+  { kind: "canister", zone: 6, x: -3.8, z: -222.5 },
+  { kind: "canister", zone: 6, x: 7.8, z: -222.5 },
+  { kind: "canister", zone: 6, x: -3.8, z: -239.5 },
+  { kind: "canister", zone: 6, x: 7.8, z: -239.5 },
+  // Destructible Supply Crates (shatter into debris & drop Bacta/Tibanna pickups)
+  { kind: "supply_crate", zone: 1, x: -1.8, z: 22.8, rotation: 0.2 },
+  { kind: "supply_crate", zone: 2, x: 2.2, z: -21.2, rotation: -0.3 },
+  { kind: "supply_crate", zone: 3, x: 0.5, z: -61.5, rotation: 0.1 },
+  { kind: "supply_crate", zone: 3, x: -14.2, z: -76.5, rotation: 0.6 },
+  { kind: "supply_crate", zone: 4, x: -2.2, z: -131.5, rotation: 0.15 },
+  { kind: "supply_crate", zone: 5, x: 4.1, z: -179.5, rotation: 0 },
+  { kind: "supply_crate", zone: 6, x: -3.2, z: -214.5, rotation: 0.25 },
+  { kind: "supply_crate", zone: 6, x: 7.2, z: -214.5, rotation: -0.2 },
+  // Portable CIS Energy Shield Barricades (breakable cover)
+  { kind: "shield_barricade", zone: 1, x: 0.8, z: 14.5, rotation: 0.08 },
+  { kind: "shield_barricade", zone: 2, x: -4.2, z: -34.5, rotation: -0.05 },
+  { kind: "shield_barricade", zone: 3, x: 1.8, z: -78.5, rotation: 0 },
+  { kind: "shield_barricade", zone: 4, x: 2.0, z: -148.5, rotation: 0 },
+  { kind: "shield_barricade", zone: 6, x: 2.0, z: -234.0, rotation: 0 },
+];
+
+export type WaveArenaSpec = {
+  id: string;
+  name: string;
+  zone: number;
+  feet: [number, number];
+  allies: Array<[number, number]>;
+  description: string;
+};
+
+export const WAVE_ARENAS: WaveArenaSpec[] = [
+  {
+    id: "dorn",
+    name: "Dorn Landing Platform",
+    zone: 3,
+    feet: [2, -62],
+    allies: [[-5, -64], [9, -64], [-10, -70], [12, -70]],
+    description: "Hold the massive landing district with two emplaced E-Web turrets as relentless Separatist waves pour off the C-9979 lander.",
+  },
+  {
+    id: "cresh",
+    name: "Cresh Plaza",
+    zone: 2,
+    feet: [-4, -22],
+    allies: [[-8, -25], [1, -25], [-7, -30], [2, -30]],
+    description: "Defend the central dais and flanking bridges of Cresh Plaza against waves attacking from Dorn and Besh.",
+  },
 ];
 
 /** Phase index of the first fight inside the facility (the lobby). */
@@ -190,3 +328,4 @@ export const FACILITY_PHASE = 3;
 export const OCEAN_LEVEL = -38;
 
 export type Quality = "low" | "medium" | "high";
+

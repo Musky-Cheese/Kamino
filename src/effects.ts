@@ -152,6 +152,15 @@ export class Effects {
     this.heat?.(position, 3.2 * scale, 5.5 * scale, 1.3, 1.6, 1.8);
   }
 
+  /** EMP "Droid Popper" electric blue ion burst & arcing sparks. */
+  empShockwave(position: THREE.Vector3, scale = 1): void {
+    this.flash(position.clone().add(new THREE.Vector3(0, .6, 0)), 0x4fdcff, 1100 * scale, .42, 20 * scale);
+    this.glow(position, new THREE.Color(1.4, 4.4, 9.5), 2.4 * scale, .32, 9 * scale);
+    this.glow(position, new THREE.Color(3, 5, 9), 1.2 * scale, .16, 6 * scale);
+    this.sparksAt(position, new THREE.Vector3(0, 1, 0), new THREE.Color(1.8, 5.2, 10), 75, 10, 4);
+    this.scorch(position.clone().setY(position.y + .02), new THREE.Vector3(0, 1, 0), 2.2 * scale);
+  }
+
   /** Fireball in open air: no scorch mark, debris sparks fall away. */
   airburst(position: THREE.Vector3, scale = 1): void {
     this.flash(position, 0xff8a3a, 1400 * scale, .5, 40 * scale);

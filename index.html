@@ -5,6 +5,9 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#07131c" />
     <title>Kamino — Battle for Tipoca City</title>
+    <meta name="description" content="A realistic Clone Wars first-person shooter set during the Battle of Kamino. Retake Tipoca City from invading Separatist droid forces using switchable Republic weapons, tactical abilities, squad commands, emplaced turrets, and Wave Defense." />
+    <meta property="og:title" content="Kamino — Battle for Tipoca City" />
+    <meta property="og:description" content="A realistic Clone Wars first-person shooter set during the Battle of Kamino. Retake Tipoca City from invading Separatist droid forces using switchable Republic weapons, tactical abilities, squad commands, emplaced turrets, and Wave Defense." />
   </head>
   <body>
     <main id="game" aria-label="Kamino first-person game">
@@ -18,10 +21,20 @@
       </section>
 
       <section id="menu" class="panel hidden">
-        <p class="eyebrow">The battle for Tipoca City · unofficial fan project</p>
+        <p class="eyebrow">Grand Army of the Republic · Tipoca City Defense</p>
         <h1>KAMINO</h1>
-        <p class="mission-copy">The Separatists have landed on Tipoca City. Droids hold every platform between your landing pad and their landing craft. Fight across the bridges, take each sector, and push the droid army back into the sea.</p>
+        <div class="mode-tabs" role="tablist" aria-label="Mission Mode">
+          <button id="mode-campaign" class="mode-tab active" type="button" role="tab" aria-selected="true">Campaign · Retake Tipoca</button>
+          <button id="mode-waves" class="mode-tab" type="button" role="tab" aria-selected="false">Wave Defense · Hold Tipoca</button>
+        </div>
+        <p class="mission-copy" id="menu-copy">Separatist forces have breached Tipoca City in an assault on the clone DNA chambers. Lead your squad across the storm-lashed bridges, break their beachhead at Dorn, and retake the Cloning Hall.</p>
         <div class="options">
+          <label id="sector-wrap">Deployment Sector
+            <select id="sector-select"></select>
+          </label>
+          <label id="arena-wrap" class="hidden">Defense Sector
+            <select id="arena-select"></select>
+          </label>
           <label>Difficulty
             <select id="difficulty">
               <option value="0.7">Recruit</option>
@@ -37,11 +50,15 @@
             </select>
           </label>
         </div>
+        <p class="record-line" id="menu-record"></p>
         <button id="start" type="button">Deploy</button>
         <div class="controls" aria-label="Controls">
-          <span><kbd>WASD</kbd> Move</span><span><kbd>Mouse</kbd> Look</span><span><kbd>Left click</kbd> Fire</span>
-          <span><kbd>Right click</kbd> Aim</span><span><kbd>R</kbd> Reload</span><span><kbd>G</kbd> Thermal detonator</span>
-          <span><kbd>Shift</kbd> Sprint</span><span><kbd>Space</kbd> Jump</span><span><kbd>C</kbd> Crouch</span>
+          <span><kbd>WASD / Shift / C</kbd> Move · Sprint · Crouch</span>
+          <span><kbd>LMB / RMB / R</kbd> Fire · Aim · Reload/Vent</span>
+          <span><kbd>1 · 2 · 3</kbd> DC-15A · DC-15S · Z-6</span>
+          <span><kbd>G / Q</kbd> Thermal · EMP Popper</span>
+          <span><kbd>F / V / E</kbd> Bacta · Scan · Turret</span>
+          <span><kbd>Z / X / B</kbd> Form · Hold · Assault</span>
         </div>
         <p class="disclaimer">A non-commercial fan project. Not affiliated with Lucasfilm, Disney or Electronic Arts. Uses fan-made models under Creative Commons licences; everything else is generated in code.</p>
         <details class="credits">
@@ -53,7 +70,7 @@
             <li><a href="https://sketchfab.com/3d-models/clone-trooper-phase1-shiny-updated-aae018747b054186bd48e460b0ad1192" target="_blank" rel="noopener">Clone Trooper Phase1 (Shiny) [Updated]</a> by Admiral Tributon · CC BY 4.0, skin binding repaired</li>
             <li><a href="https://sketchfab.com/3d-models/battle-droid-b1-3ee39289d86a45cd894f61e269ea10ed" target="_blank" rel="noopener">Battle Droid B1</a> by Andrés Kuiper · CC BY 4.0</li>
             <li><a href="https://sketchfab.com/3d-models/super-battle-droid-b2-animated-training-a0f947934672450bad323d6438499812" target="_blank" rel="noopener">Super Battle Droid B2 Animated</a> by Suvalien, based on Andrés Kuiper's B2 · CC BY 4.0</li>
-            <li><a href="https://sketchfab.com/3d-models/arc-170-starfighter-b9407262cdf34d37b0720ca6b70469be" target="_blank" rel="noopener">ARC-170 Starfighter</a> by DrEgguin · CC BY 4.0</li>
+            <li><a href="https://sketchfab.com/3d-models/arc-170-starfighter-b9407262cdf34d37b229ebdee12d3310" target="_blank" rel="noopener">ARC-170 Starfighter</a> by DrEgguin · CC BY 4.0</li>
             <li><a href="https://sketchfab.com/3d-models/v-19-torrent-starfighter-67804739c036405faea16120d31bc65a" target="_blank" rel="noopener">V-19 Torrent Starfighter</a> by A308 Digital · CC BY 4.0</li>
             <li><a href="https://sketchfab.com/3d-models/trade-federation-droid-tri-fighter-9c06ba9b24144221aa80f56192f485b6" target="_blank" rel="noopener">Trade Federation Droid Tri-Fighter</a> by scarlequin · CC BY 4.0</li>
             <li><a href="https://quaternius.com/packs/universalanimationlibrary.html" target="_blank" rel="noopener">Universal Animation Library</a> by Quaternius · CC0, retargeted</li>
@@ -81,48 +98,103 @@
         </div>
         <div class="buttons">
           <button id="resume" type="button">Resume</button>
-          <button id="restart-pause" class="secondary" type="button">Restart mission</button>
+          <button id="restart-pause" class="secondary" type="button">Restart Sector</button>
+          <button id="menu-pause" class="secondary" type="button">Return to Briefing</button>
         </div>
       </section>
 
       <section id="hud" class="hidden">
         <div id="visor" aria-hidden="true"></div>
         <div id="front" aria-label="Front line"></div>
-        <div class="objective">
-          <small id="obj-kicker">Objective</small>
-          <strong id="obj-title">Push to Besh Junction</strong>
-          <span id="obj-detail"></span>
-          <div id="capture-meter" class="hidden"><i id="capture-fill"></i></div>
+        <div id="wave-strip" class="hidden" aria-label="Wave Defense telemetry">
+          <div><small>Wave</small><strong id="wave-num">01</strong></div>
+          <div><small>Hostiles</small><strong id="wave-left">00</strong></div>
+          <div><small>Score</small><strong id="wave-score">0000</strong></div>
         </div>
+        <div id="boss-bar" class="hidden" aria-label="Separatist Commander integrity">
+          <div class="boss-head">
+            <span id="boss-name">B2-HA SIEGE COMMANDER</span>
+            <small id="boss-phase">PHASE I</small>
+          </div>
+          <div class="boss-shield-track" id="boss-shield-track"><i id="boss-shield-fill"></i></div>
+          <div class="boss-hp-track"><i id="boss-hp-fill"></i></div>
+        </div>
+
+        <div class="top-left">
+          <canvas id="radar" width="124" height="124" aria-label="Helmet motion radar"></canvas>
+          <div class="objective">
+            <small id="obj-kicker">Objective</small>
+            <strong id="obj-title">Push to Besh Junction</strong>
+            <span id="obj-detail"></span>
+            <div id="capture-meter" class="hidden"><i id="capture-fill"></i></div>
+          </div>
+        </div>
+
         <div id="marker" aria-hidden="true"><b></b><span id="marker-dist"></span></div>
+        <div id="scan-tags" aria-hidden="true"></div>
         <div id="killfeed" aria-live="polite"></div>
         <div id="reticle" aria-hidden="true"><i></i><i></i><i></i><i></i><b></b></div>
         <div id="hit-marker" aria-hidden="true"><i></i><i></i><i></i><i></i></div>
         <div id="damage-arcs" aria-hidden="true"></div>
         <div id="banner"><small></small><strong></strong></div>
         <div id="radio"><span class="radio-from"></span><p></p></div>
+        <div id="interact-prompt" class="hidden"></div>
+
+        <div id="squad-wrap">
+          <div id="squad" aria-label="Squad"></div>
+          <div id="squad-orders" aria-label="Squad orders">
+            <span data-order="follow"><em>Z</em> Form</span>
+            <span data-order="hold"><em>X</em> Hold</span>
+            <span data-order="assault"><em>B</em> Assault</span>
+          </div>
+        </div>
+
         <div class="vitals">
           <small>Armor integrity</small>
           <div class="meter"><i id="health-bar"></i></div>
           <strong id="health">100</strong>
-          <div id="grenades" aria-label="Thermal detonators"></div>
+          <div class="ordnance-row">
+            <div class="ordnance-group">
+              <span class="ord-key">G</span>
+              <div id="grenades" aria-label="Thermal detonators"></div>
+            </div>
+            <div class="ordnance-group">
+              <span class="ord-key emp">Q</span>
+              <div id="emps" aria-label="EMP Droid Poppers"></div>
+            </div>
+          </div>
+          <div class="gear-row">
+            <span id="gear-bacta"><em>F</em> Bacta <b>READY</b></span>
+            <span id="gear-scan"><em>V</em> Visor Scan <b>READY</b></span>
+          </div>
         </div>
-        <div id="squad" aria-label="Squad"></div>
+
         <div class="ammo">
-          <small>DC-15A blaster rifle</small>
-          <strong id="ammo">50</strong><span>/ 50</span>
+          <small id="weapon-name">DC-15A Blaster Rifle</small>
+          <div class="ammo-readout"><strong id="ammo">50</strong><span id="ammo-max">/ 50</span></div>
           <div id="reload-bar"><i></i></div>
+          <div id="arsenal" aria-label="Weapon loadouts">
+            <span data-weapon="dc15a" class="active"><em>1</em> DC-15A</span>
+            <span data-weapon="dc15s"><em>2</em> DC-15S</span>
+            <span data-weapon="z6"><em>3</em> Z-6</span>
+          </div>
         </div>
       </section>
 
       <section id="result" class="panel hidden">
         <p class="eyebrow" id="result-kicker">Mission complete</p>
         <h2 id="result-title">TIPOCA CITY HOLDS</h2>
+        <p class="commendation" id="result-rank"></p>
         <p id="result-copy"></p>
         <div class="stats" id="result-stats"></div>
-        <button id="restart" type="button">Fight again</button>
+        <div class="buttons">
+          <button id="respawn-cp" class="hidden" type="button">Respawn at Checkpoint</button>
+          <button id="restart" type="button">Fight Again</button>
+          <button id="result-menu" class="secondary" type="button">Return to Briefing</button>
+        </div>
       </section>
       <div id="damage-flash" aria-hidden="true"></div>
+      <div id="bacta-flash" aria-hidden="true"></div>
     </main>
     <script type="module" src="/src/main.ts"></script>
   </body>
