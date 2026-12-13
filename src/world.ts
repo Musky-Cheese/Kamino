@@ -282,7 +282,15 @@ export class World {
     for (const s of [-1, 1]) {
       local(new THREE.BoxGeometry(.26, 1.05, length - .6), m.hull, s * (bridge.halfWidth - .13), .52, 0, { uvScale: 1 / 4 });
       local(new THREE.BoxGeometry(.32, .06, length - .6), m.trim, s * (bridge.halfWidth - .13), 1.06, 0, { uvScale: .5 });
-      local(new THREE.BoxGeometry(.03, .05, length - .8), m.warmLight, s * (bridge.halfWidth - .275), .88, 0, { cast: false, shoot: false });
+      const panels = Math.max(1, Math.round(length/2.7));
+      const pitch = (length-.8)/panels;
+      for(let i=0;i<panels;i++) {
+        const z = pitch*(i-(panels-1)/2);
+        const detail = { cast:false, shoot:false };
+        local(new THREE.BoxGeometry(.064,.17,pitch-.06),m.trim,s*(bridge.halfWidth-.275),.88,z,detail);
+        local(new THREE.BoxGeometry(.028,.059,pitch*.81),m.warmLight,s*(bridge.halfWidth-.314),.88,z,detail);
+        local(new THREE.BoxGeometry(.054,.012,pitch-.014),m.trim,s*(bridge.halfWidth-.58),.002,z,detail);
+      }
       local(new THREE.BoxGeometry(.4, .9, length), m.hullDark, s * (bridge.halfWidth - .6), -.95, 0, { uvScale: 1 / 4 });
       local(new THREE.BoxGeometry(.06, .05, length - .6), m.coolLight, s * (bridge.halfWidth + .02), -.3, 0, { cast: false, shoot: false });
       if (bridge.main) {
@@ -506,13 +514,15 @@ export class World {
       b.place(new THREE.BoxGeometry(39, .32, .4), m.trim, { x, y: 7.2, z: z + dz }, undefined, undefined, { cast: false });
       b.place(new THREE.BoxGeometry(38, .05, .08), m.coolLight, { x, y: 7.02, z: z + dz }, undefined, undefined, { cast: false, shoot: false });
     }
+    // Polished dry floor just over the original outdoor pad markings.
+    this.box(m.interiorFloor,x,.006,z,38.5,.035,36.5,{uvScale: .2,cast:false});
     // Interior columns divide the room into firing lanes and give both sides meaningful cover.
     for (const [ox, oz] of [[-12, 7], [12, 7], [-12, -7], [12, -7]] as const) {
       b.place(new THREE.CylinderGeometry(.72, .95, 7, 12), m.hullDark, { x: x + ox, y: 3.5, z: z + oz }, undefined, undefined, { uvScale: 1 / 4 });
       b.place(new THREE.CylinderGeometry(.78, .78, .08, 12), m.warmLight, { x: x + ox, y: 6.9, z: z + oz }, undefined, undefined, { cast: false, shoot: false });
       this.nav.addCircle(x + ox, z + oz, .95, 7);
       // Each column cap is a real fixture, so the side lanes and the walls behind them get shape.
-      const capLight = new THREE.PointLight(0xffd9a8, 11, 14, 2);
+      const capLight = new THREE.PointLight(0x83baff, 15, 14, 2);
       capLight.position.set(x + ox, 6.4, z + oz);
       this.scene.add(capLight);
       this.lampLights.push(capLight);
@@ -520,7 +530,7 @@ export class World {
     const entryLight = new THREE.PointLight(0x9bdcff, 28, 18, 2);
     entryLight.position.set(x, 5.4, z + 16);
     this.scene.add(entryLight);
-    const innerLight = new THREE.PointLight(0xffc487, 20, 17, 2);
+    const innerLight = new THREE.PointLight(0x699eff, 29, 17, 2);
     innerLight.position.set(x, 5, z - 11);
     this.scene.add(innerLight);
     this.lampLights.push(innerLight);
@@ -540,7 +550,7 @@ export class World {
     // Floor: a step above the lobby deck so it never fights the platform paint for depth.
     this.box(m.interiorFloor, cx, -.11, cz, room.hw * 2, .3, room.hd * 2, { uvScale: 1 / 4 });
     this.nav.addBox(cx, cz, room.hw * 2, room.hd * 2, 0, .04);
-    this.box(m.hullDark, cx, .045, cz, 1.6, .01, room.hd * 2 - 1, { cast: false, shoot: false, uvScale: 1 / 3 });
+    this.box(m.trim, cx, .045, cz, 1.6, .01, room.hd * 2 - 1, { cast: false, shoot: false, uvScale: 1 / 3 });
     for (const s of [-1, 1]) this.box(m.coolLight, cx + s * (walk - .15), .05, cz, .06, .02, room.hd * 2 - 1, { cast: false, shoot: false });
     // Underside where the corridor runs off the lobby platform.
     this.box(m.hullDark, cx, -.95, cz - 4, room.hw * 2 + .6, 1.6, room.hd * 2 - 8, { cast: false, uvScale: 1 / 5 });
@@ -567,6 +577,15 @@ export class World {
           if (end === z0 || end === z1) continue;
           this.box(m.trim, cx + s * walk, H / 2, end, .28, H, .28, { shoot: false });
         }
+        const face = cx + s*walk;
+        const detail = {cast:false,shoot:false};
+        for (const h of [.28, H-.42]) {
+          this.box(m.trim, face-s*.027, h, mid, .064, .19, length, detail);
+          this.box(m.coolLight, face-s*.065, h+.056, mid, .02, .026, length*.89, detail);
+        }
+        for (let at = a+.6; at<c-.3; at+=2.15) {
+          this.box(m.trim, face-s*.014, H*.48, at, .031, H-.86, .028, detail);
+        }
         if (length > 4) this.box(m.coolLight, cx + s * (walk - .01), 2.1, mid, .02, 1.6, .12, { cast: false, shoot: false });
       }
       // Alcove fittings and the cover they give: droids hug the wall nearer the lobby, clones the far one.
@@ -578,9 +597,9 @@ export class World {
           this.box(m.coolLight, lx - s * .26, 1.9, at, .02, .05, 3.2, { cast: false, shoot: false });
           this.nav.addBox(lx, at, .5, 3.6, 0, 2.2);
         }
-        this.box(m.warmLight, cx + s * 5, H - .02, at, 1.4, .03, 1.4, { cast: false, shoot: false });
+        this.box(m.coolLight, cx + s * 5, H - .02, at, 1.4, .03, 1.4, { cast: false, shoot: false });
         // The alcove ceiling panel lights its own bay, so the wall blocks and anyone hugging them read.
-        const bayLight = new THREE.PointLight(0xffd9a8, 5, 12, 2);
+        const bayLight = new THREE.PointLight(0x6ca3ff, 7, 12, 2);
         bayLight.position.set(cx + s * 4.6, H - .7, at);
         this.scene.add(bayLight);
         this.lampLights.push(bayLight);
@@ -596,7 +615,7 @@ export class World {
     this.nav.addRoof(x0 - 2.8, z1, x1 + 2.8, z0, H);
 
     for (const dz of [9, -9]) {
-      const light = new THREE.PointLight(0xdcefff, 11, 18, 2);
+      const light = new THREE.PointLight(0xb8cbff, 14, 18, 2);
       light.position.set(cx, H - .6, cz + dz);
       this.scene.add(light);
       this.lampLights.push(light);
@@ -615,7 +634,7 @@ export class World {
 
     this.box(m.interiorFloor, cx, -.11, cz, room.hw * 2, .3, room.hd * 2, { uvScale: 1 / 4 });
     this.nav.addBox(cx, cz, room.hw * 2, room.hd * 2, 0, .04);
-    this.box(m.hullDark, cx, .045, cz + 2, 6, .01, room.hd * 2 - 12, { cast: false, shoot: false, uvScale: 1 / 3 });
+    this.box(m.interiorFloor, cx, .045, cz + 2, 6, .01, room.hd * 2 - 12, { cast: false, shoot: false, uvScale: 1 / 3 });
     for (const s of [-1, 1]) this.box(m.coolLight, cx + s * 3, .05, cz + 2, .07, .02, room.hd * 2 - 12, { cast: false, shoot: false });
     this.box(m.hullDark, cx, -1.3, cz, room.hw * 2 + .6, 2.4, room.hd * 2 + .6, { cast: false, uvScale: 1 / 6 });
     this.stilts([[cx - 12, cz + 14], [cx + 12, cz + 14], [cx - 12, cz - 14], [cx + 12, cz - 14]], 1.3, -2.5);
@@ -684,9 +703,9 @@ export class World {
 
     // Eased back a little now the room fill carries the walls; these stay the accents.
     const lights: Array<[number, number, number, number, number]> = [
-      [0xffd6a8, z0 - 5, 9, 32, 26],
-      [0x8fe8ff, cz, 10, 48, 34],
-      [0xc6ecff, z1 + 7, 8, 38, 28],
+      [0x659eff, z0 - 5, 9, 46, 26],
+      [0x89c2ff, cz, 10, 66, 34],
+      [0x879fff, z1 + 7, 8, 52, 28],
     ];
     for (const [color, z, y, intensity, distance] of lights) {
       const light = new THREE.PointLight(color, intensity, distance, 2);
@@ -740,7 +759,19 @@ export class World {
     } else if (kind === "tank") {
       // Growth tank: lit fluid column with a dark figure inside, plumbed into the ceiling.
       const top = zone.room?.ceiling ?? 8;
-      b.place(new THREE.CylinderGeometry(1.4, 1.55, .6, 28), m.hullDark, { x, y: base + .3, z }, undefined, undefined, { uvScale: 1 / 2 });
+      for (const [radius,h] of [[1.55,.12],[1.5,.32],[1.46,.51],[1.35,5.05],[1.32,5.39]]) {
+        b.place(new THREE.TorusGeometry(radius,.025,6,48).rotateX(Math.PI/2),m.coolLight,{x,y:base+h,z},undefined,undefined,{cast:false,shoot:false});
+      }
+      for (let i=0;i<4;i++) {
+        const angle = Math.PI*.5*i+.785;
+        const post = new THREE.Object3D();
+        post.position.set(x+Math.sin(angle)*1.27,base+2.73,z+Math.cos(angle)*1.27);
+        post.rotation.y = angle;
+        b.add(new RoundedBoxGeometry(.18,4.36,.23,1,.032),m.interior,post,{shoot:false});
+        post.translateZ(.119);
+        b.add(new THREE.BoxGeometry(.035,3.72,.012),m.coolLight,post,{cast:false,shoot:false});
+      }
+      b.place(new THREE.CylinderGeometry(1.4, 1.55, .6, 28), m.interior, { x, y: base + .3, z }, undefined, undefined, { uvScale: 1 / 2 });
       b.place(new THREE.TorusGeometry(1.43, .04, 4, 40).rotateX(Math.PI / 2), m.coolLight, { x, y: base + .62, z }, undefined, undefined, { cast: false, shoot: false });
       b.place(new THREE.CylinderGeometry(1.05, 1.05, 4.1, 28, 1, true), m.tankFluid, { x, y: base + 2.65, z }, undefined, undefined, { cast: false });
       b.place(new THREE.CylinderGeometry(1.18, 1.18, 4.3, 28, 1, true), m.tankGlass, { x, y: base + 2.75, z }, undefined, undefined, { cast: false, shoot: false });
@@ -792,6 +823,15 @@ export class World {
       const lit = this.random() < .22;
       b.place(new THREE.BoxGeometry(.2 * s, 3.1 * s, .08), lit ? m.windowLit : m.window,
         { x: x + Math.cos(a) * 2.02 * s, y: baseY + 2.85 * s, z: z + Math.sin(a) * 2.02 * s }, [0, -a - Math.PI / 2, 0], undefined, { cast: false });
+    }
+    // Recessed collar and service ribs give each pod scale at street level.
+    for (const [radius, h, width] of [[2.32,.36,.15],[2.034,.73,.09],[2.034,4.59,.17],[2.16,4.96,.13],[2.39,5.33,.15],[2.31,5.86,.067]]) {
+      b.place(new THREE.CylinderGeometry(radius*s,radius*s,width*s,48,1,true),m.trim,{x,y:baseY+h*s,z},undefined,undefined,{shoot:false,cast:false});
+    }
+    for(let i=0;i<24;i++) {
+      const a = i/24*Math.PI*2;
+      b.place(new THREE.BoxGeometry(.045*s,.51*s,.176*s),m.hullDark,
+        {x:x+Math.sin(a)*2.08*s,y:baseY+4.84*s,z:z+Math.cos(a)*2.08*s},[0,a,0],undefined,{shoot:false,cast:false});
     }
     b.place(new THREE.BoxGeometry(1.1 * s, 2.2 * s, .12), m.window, { x: x + Math.cos(doorAngle) * 2.02 * s, y: baseY + 1.15 * s, z: z + Math.sin(doorAngle) * 2.02 * s }, [0, -doorAngle - Math.PI / 2, 0], undefined, { cast: false });
     b.place(new THREE.TorusGeometry(2.38 * s, .045, 4, 48).rotateX(Math.PI / 2), m.warmLight, { x, y: baseY + 5.42 * s, z }, undefined, undefined, { cast: false, shoot: false });
@@ -897,25 +937,49 @@ export class World {
     const baseY = -1.2;
     this.platform(cx, cz, 34, baseY, [], "TIPOCA", 91, false);
     const profile = [
-      [26.4, 0], [26.6, .8], [26.2, 2.2], [25.6, 3.6], [24.4, 6], [22.3, 9.2], [19.5, 12.3], [15.8, 15.2], [11.2, 17.5], [6, 19], [2.5, 19.5], [0, 19.6],
+      [31, 0], [31.2, 2.4], [30.9, 3.4], [30.55, 4.4], [28.9, 8.2],
+      [28.25, 9.3], [25.1, 14.2], [24.24, 15.3], [20, 19.9], [18.9, 20.9],
+      [14.4, 23.7], [12, 24.7], [10.9, 24.8], [10.1, 27.6], [8.1, 30.1], [5.4, 31.6], [0, 32],
     ].map(([r, y]) => new THREE.Vector2(r, y));
-    b.place(new THREE.LatheGeometry(profile, 96), m.hull, { x: cx, y: baseY, z: cz }, undefined, undefined, { uv: "keep", uvScale: [14, 3] });
-    // Ribs follow the dome curve.
-    const ribCurve = new THREE.CatmullRomCurve3(profile.slice(0, -1).map((p) => new THREE.Vector3(p.x + .25, p.y + .1, 0)));
-    for (let i = 0; i < 24; i++) {
-      const rib = new THREE.Object3D();
-      rib.position.set(cx, baseY, cz);
-      rib.rotation.y = i / 24 * Math.PI * 2;
-      b.add(new THREE.TubeGeometry(ribCurve, 40, .22, 5, false), m.trim, rib, { uvScale: .5 });
+    b.place(new THREE.LatheGeometry(profile, 128), m.hull, { x: cx, y: baseY, z: cz }, undefined, undefined, { uv: "keep", uvScale: [16, 4] });
+    const detail = { cast: false, shoot: false };
+    const windows = rng(714);
+    // Broken rows of warm cabin windows set into dark horizontal reveals.
+    // Pick successive samples from the shell so the sills follow its slope.
+    for (const row of [2,4,6,8,13]) {
+      const lo = profile[row], hi = profile[row+1];
+      const h = hi.y-lo.y;
+      const r = (lo.x+hi.x)/2;
+      const y = baseY + lo.y + h/2;
+      b.place(new THREE.CylinderGeometry(hi.x+.13,lo.x+.13,h,128,1,true), m.window, {x:cx,y,z:cz},undefined,undefined,detail);
+      for (const p of [lo,hi]) {
+        b.place(new THREE.TorusGeometry(p.x+.16,.108,6,128).rotateX(Math.PI/2),m.trim,{x:cx,y:baseY+p.y,z:cz},undefined,undefined,detail);
+      }
+      const count = Math.floor(r*8);
+      for (let i=0;i<count;i++) {
+        if (windows()<.46) continue;
+        const angle = i/count*Math.PI*2;
+        b.place(new THREE.PlaneGeometry(.1+windows()*.33,.13+windows()*.16),windows()<.84 ? m.windowLit : m.coolLight,
+          {x:cx+Math.sin(angle)*(r+.22),y,z:cz+Math.cos(angle)*(r+.22)},
+          [-Math.atan2(lo.x-hi.x,h),angle,0],undefined,detail);
+      }
     }
-    // Window bands.
-    for (const [r, y, lit] of [[26.62, 1.4, m.windowLit], [25.95, 2.9, m.coolLight], [23.7, 7.1, m.windowLit], [19.9, 12, m.warmLight]] as const) {
-      b.place(new THREE.TorusGeometry(r, .14, 6, 160).rotateX(Math.PI / 2), lit, { x: cx, y: baseY + y, z: cz }, undefined, undefined, { cast: false, shoot: false });
+    // Flush radial panel divisions, interrupted by the observation bands.
+    for (let i=0;i<48;i++) {
+      const angle = i/48*Math.PI*2;
+      for (const row of [3,5,7,9]) {
+        const lo = profile[row], hi = profile[row+1];
+        const rib = new THREE.Object3D();
+        rib.position.set(cx,baseY,cz);
+        rib.rotation.y = angle;
+        const path = new THREE.LineCurve3(new THREE.Vector3(lo.x+.02,lo.y,0),new THREE.Vector3(hi.x+.02,hi.y,0));
+        b.add(new THREE.TubeGeometry(path,1,i%4===0 ? .089 : .033,5),m.trim,rib,detail);
+      }
     }
     for (let i = 0; i < 6; i++) {
       const a = i / 6 * Math.PI * 2 + .3;
       const door = new THREE.Object3D();
-      door.position.set(cx + Math.cos(a) * 26.5, baseY + 2, cz + Math.sin(a) * 26.5);
+      door.position.set(cx + Math.cos(a) * 31.2, baseY + 2, cz + Math.sin(a) * 31.2);
       door.rotation.y = -a + Math.PI / 2;
       b.add(new THREE.BoxGeometry(4.2, 4, .6), m.window, door, { cast: false });
       door.translateZ(.32);
@@ -923,19 +987,19 @@ export class World {
       b.add(new THREE.BoxGeometry(4.4, .12, .05), m.amberLight, door, { cast: false, shoot: false });
     }
     // Cupola and spire.
-    b.place(new THREE.CylinderGeometry(3.4, 4, 2.4, 32), m.hullDark, { x: cx, y: baseY + 20.3, z: cz });
-    b.place(new THREE.SphereGeometry(3.4, 32, 12, 0, Math.PI * 2, 0, Math.PI / 2), m.hull, { x: cx, y: baseY + 21.5, z: cz });
-    b.place(new THREE.CylinderGeometry(.12, .3, 9, 8), m.trim, { x: cx, y: baseY + 29, z: cz });
-    b.place(new THREE.SphereGeometry(.3, 8, 6), m.redLight, { x: cx, y: baseY + 33.6, z: cz }, undefined, undefined, { cast: false });
-    b.place(new THREE.TorusGeometry(3.42, .08, 4, 48).rotateX(Math.PI / 2), m.coolLight, { x: cx, y: baseY + 21.4, z: cz }, undefined, undefined, { cast: false });
+    b.place(new THREE.CylinderGeometry(3.4, 4, 2.4, 32), m.hullDark, { x: cx, y: baseY + 32.5, z: cz });
+    b.place(new THREE.SphereGeometry(3.4, 32, 12, 0, Math.PI * 2, 0, Math.PI / 2), m.hull, { x: cx, y: baseY + 33.7, z: cz });
+    b.place(new THREE.CylinderGeometry(.12, .3, 9, 8), m.trim, { x: cx, y: baseY + 41.2, z: cz });
+    b.place(new THREE.SphereGeometry(.3, 8, 6), m.redLight, { x: cx, y: baseY + 45.8, z: cz }, undefined, undefined, { cast: false });
+    b.place(new THREE.TorusGeometry(3.42, .08, 4, 48).rotateX(Math.PI / 2), m.coolLight, { x: cx, y: baseY + 33.6, z: cz }, undefined, undefined, { cast: false });
 
     // Crashed Separatist lander draped over the dome, still burning.
     const wreck = buildLander(this.m, true).group;
-    wreck.position.set(cx - 13, baseY + 13.2, cz + 7);
+    wreck.position.set(cx - 16, baseY + 21.5, cz + 7);
     wreck.rotation.set(.25, 1.1, .62);
     wreck.scale.setScalar(1.15);
     b.addObject(wreck, { shoot: false, uvScale: 1 / 5 });
-    this.crashFire.position.set(cx - 15, baseY + 17, cz + 8);
+    this.crashFire.position.set(cx - 18, baseY + 24.2, cz + 8);
     this.scene.add(this.crashFire);
     this.crashSmokeOrigin.copy(this.crashFire.position);
     const texture = smokeTexture(7);
@@ -950,7 +1014,7 @@ export class World {
       this.ambientPoints.push(new THREE.Vector3(cx + Math.cos(a) * 31, baseY + 1.3, cz + Math.sin(a) * 31));
     }
     // Satellite pods around the dome base.
-    for (const a of [2.2, 2.75, 3.6, 4.3]) this.pod(cx + Math.cos(a) * 30.5, cz + Math.sin(a) * 30.5, .8, a + Math.PI, baseY);
+    for (const a of [2.2, 2.75, 3.6, 4.3]) this.pod(cx + Math.cos(a) * 32.4, cz + Math.sin(a) * 30.5, .8, a + Math.PI, baseY);
   }
 
   /** Long administrative wing to the east with a leaning exhaust cone, like the hangar complex of Tipoca City. */

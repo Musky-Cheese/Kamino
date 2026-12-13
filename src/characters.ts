@@ -1,9 +1,10 @@
 import * as THREE from "three";
 import * as SkeletonUtils from "three/examples/jsm/utils/SkeletonUtils.js";
-import { buildDC15, buildE5, type ActorKind, type Pose, type Rig } from "./actors";
+import { buildDC15, buildE5, buildDeflectorShield, targetingBeam, type ActorKind, type Pose, type Rig } from "./actors";
 import "./batcher"; // installs computeBoundsTree / accelerated raycasting on three's prototypes
 import { getModel, hasModel, instantiate } from "./models";
 import { retargetClips, rotateWorld } from "./retarget";
+import { assembly, finishes as metal, joint, reflectSky } from "./armor";
 import { addWear } from "./surfaces";
 
 /** Dirt and rust on every textured material of a template (materials are shared by all clones of it). */
@@ -138,6 +139,7 @@ function bakePieces(mesh: THREE.SkinnedMesh, groupOf: (bone: THREE.Bone) => THRE
     const center = piece.boundingBox!.getCenter(new THREE.Vector3());
     piece.translate(-center.x, -center.y, -center.z);
     const part = new THREE.Mesh(piece, mesh.material);
+    part.userData.bakedDebris = true;
     part.position.copy(center);
     part.castShadow = true;
     mesh.add(part);
@@ -223,7 +225,13 @@ const CLONE_MAP: Record<string, string> = {
 
 function cloneTemplate(): Template {
   const root = instantiate("clone", { height: 1.83 });
-  wear(root, .35, 0, 2);
+  wear(root, .29, 0, 2);
+  root.traverse(o => {
+    if (o instanceof THREE.Mesh && o.material.isMeshStandardMaterial) {
+      o.material.roughness = .66;
+      o.material.envMapIntensity = 1.16;
+    }
+  });
   const bones: THREE.Object3D[] = [];
   root.traverse((object) => { if ((object as THREE.Bone).isBone) bones.push(object); });
   const clips = libraryClips(root, bones, CLONE_MAP, "Hips_01");
@@ -245,9 +253,15 @@ const B1_MAP: Record<string, string> = {
 };
 const B1_REPARENT: Array<[string, string]> = [["Bone006L_27", "Bone005R_7"], ["Bone006R_50", "Bone005L_12"], ["Bone009L_37", "Bone002R_17"], ["Bone009R_48", "Bone002L_21"]];
 
-function b1Template(): Template {
-  const root = instantiate("b1", { height: 1.92 });
-  wear(root, .55, .45, 3);
+function b1Template(sniper: boolean): Template {
+  const root = instantiate("b1", { height: 1.93 });
+  const base = (root.getObjectByProperty("isMesh", true) as THREE.Mesh).material as THREE.MeshStandardMaterial;
+  const paint = base.clone();
+  paint.color.set(sniper ? 0xc9c3b6 : 0xf6ebdc);
+  paint.roughness = .78;
+  paint.envMapIntensity = 1.18;
+  addWear(paint, .68, .32, 3);
+  reflectSky(paint);
   root.updateMatrixWorld(true);
   for (const [child, parent] of B1_REPARENT) root.getObjectByName(parent)!.attach(root.getObjectByName(child)!);
   const bones: THREE.Object3D[] = [];
@@ -256,46 +270,67 @@ function b1Template(): Template {
   root.traverse((object) => {
     if (object instanceof THREE.Mesh) {
       object.name = "b1-part";
-      object.geometry.computeBoundsTree();
+      object.material = paint;
+      if (!object.geometry.boundsTree) object.geometry.computeBoundsTree();
     }
   });
   const chest = root.getObjectByName("Bone007_3")!;
-  const { height, hipHeight } = measure(root, "Bone003_25");
-  mountRifle(root, chest, root.getObjectByName("Bone001R_23")!, buildE5(), new THREE.Vector3(-.06, hipHeight + .4, .3));
+  const { hipHeight } = measure(root, "Bone003_25");
+  const height = 1.93;
+  if (sniper) {
+    const pack = assembly(root, "b1-field-pack", a => {
+      a.box(metal.iron,[0,0,0],[.192,.25,.091],.024);
+      a.box(metal.ivory,[0,.015,-.038],[.203,.215,.066],.018);
+      for (const x of [-.067,.067]) {
+        a.link(metal.black,[x,.07,0],[x,.216,0],.019,.013);
+        a.link(metal.iron,[x,.216,0],[x,x<0 ? .57 : .45,0],.007,.004,6);
+      }
+    });
+    pack.position.copy(chest.getWorldPosition(new THREE.Vector3())).add(new THREE.Vector3(0,-.073,-.133));
+    attachKeepingPose(root,chest,pack);
+  }
+  mountRifle(root, chest, root.getObjectByName("Bone001R_23")!, buildE5(sniper), new THREE.Vector3(-.07, hipHeight + (sniper ? .49 : .41), .23));
   return { root, clips, height, hipHeight };
 }
 
 // B2: skinned, own clips. Hit proxies follow the major bones.
 const B2_PROXIES = ["torso_013", "waist_011", "thighl_034", "thighr_037", "shinl_035", "shinr_038", "bicepl_015", "bicepr_024", "forearml_016", "forearmr_025"];
 
-function b2Template(): Template {
-  const root = instantiate("b2", { height: 2.05 });
-  wear(root, .45, .3, 3);
+function b2Template(heavy: boolean): Template {
+  const root = instantiate("b2", { height: 1.91 });
   const gltf = getModel("b2")!;
   const clips = new Map(gltf.animations.map((clip) => [clip.name.trim(), clip]));
   const mesh = root.getObjectByProperty("isSkinnedMesh", true) as THREE.SkinnedMesh;
-  // Pose the template like the stance it will mostly hold so proxies and bounds match.
+  // The supplied B2 has a chalk-white training finish and no metalness map.
+  const plating = (mesh.material as THREE.MeshStandardMaterial).clone();
+  plating.color.set(heavy ? 0x626975 : 0x8994a0);
+  plating.roughness = heavy ? .32 : .38;
+  plating.metalness = .64;
+  plating.envMapIntensity = 1.28;
+  addWear(plating, .43, .064, 3);
+  reflectSky(plating);
+  mesh.material = plating;
   const { height, hipHeight } = measure(root, "waist_011");
   const bounds = boneVertexBounds(root, mesh);
   for (const name of B2_PROXIES) {
     const bone = root.getObjectByName(name)!;
     const box = bounds.get(bone as THREE.Bone);
-    if (box) hitProxy(root, bone, box, "hitbox");
+    if (!box) continue;
+    const volume = box.clone();
+    if (name === "torso_013") volume.max.y -= .16;
+    hitProxy(root, bone, volume, "hitbox");
   }
   // The head is part of the torso mesh: a small box on top of the torso.
   const torso = bounds.get(root.getObjectByName("torso_013") as THREE.Bone)!;
   const head = new THREE.Box3(new THREE.Vector3(-.12, torso.max.y - .2, torso.min.z), new THREE.Vector3(.12, torso.max.y, torso.max.z));
   const headGroup = new THREE.Group();
   headGroup.name = "head";
+  head.getCenter(headGroup.position);
   attachKeepingPose(root, root.getObjectByName("torso_013")!, headGroup);
   const headProxy = hitProxy(root, root.getObjectByName("torso_013")!, head, "hitbox-head");
   headGroup.attach(headProxy);
-  // Wrist blaster on the right forearm (-X side), firing forward.
-  const muzzle = new THREE.Object3D();
-  muzzle.name = "muzzle";
-  const palm = root.getObjectByName("palmr_026")!.getWorldPosition(new THREE.Vector3());
-  muzzle.position.copy(root.worldToLocal(palm)).add(new THREE.Vector3(0, .04, .14));
-  attachKeepingPose(root, root.getObjectByName("forearmr_025")!, muzzle);
+  // The authored ready and walk cycles rest above the bind-pose floor.
+  root.children[0].position.y -= .039;
   return { root, clips, height, hipHeight };
 }
 
@@ -304,8 +339,8 @@ function template(kind: ActorKind): Template | null {
   let result: Template | null = null;
   try {
     if (kind === "clone" && hasModel("clone") && hasModel("anims")) result = cloneTemplate();
-    else if (kind === "b1" && hasModel("b1") && hasModel("anims")) result = b1Template();
-    else if (kind === "b2" && hasModel("b2")) result = b2Template();
+    else if ((kind === "b1" || kind === "b1_sniper") && hasModel("b1") && hasModel("anims")) result = b1Template(kind === "b1_sniper");
+    else if ((kind === "b2" || kind === "b2_boss") && hasModel("b2")) result = b2Template(kind === "b2_boss");
   } catch (error) {
     console.warn(`Character "${kind}" could not be prepared; using the procedural rig.`, error);
   }
@@ -328,7 +363,7 @@ function template(kind: ActorKind): Template | null {
 const LEFT = new THREE.Vector3(1, 0, 0);
 
 /** Clone and B1: library clips for the body, rifle held by IK, chest pitched to aim. */
-function humanoidRig(kind: "clone" | "b1", t: Template): Rig {
+function humanoidRig(kind: "clone" | "b1" | "b1_sniper", t: Template): Rig {
   const root = SkeletonUtils.clone(t.root) as THREE.Group;
   const named = (name: string) => root.getObjectByName(name)!;
   const isClone = kind === "clone";
@@ -336,6 +371,8 @@ function humanoidRig(kind: "clone" | "b1", t: Template): Rig {
     const map = isClone ? CLONE_MAP : B1_MAP;
     return named(Object.keys(map).find((key) => map[key] === source)!);
   };
+  const head = bone("Head");
+  const headRest = head.getWorldQuaternion(new THREE.Quaternion());
   const spine = [bone("spine_01"), bone("spine_03")];
   const chest = spine[1];
   const arms = (["l", "r"] as const).map((s) => ({ upper: bone(`upperarm_${s}`), lower: bone(`lowerarm_${s}`), hand: bone(`hand_${s}`), side: s === "l" ? 1 : -1 }));
@@ -363,6 +400,7 @@ function humanoidRig(kind: "clone" | "b1", t: Template): Rig {
     rifle.updateMatrixWorld(true);
   };
   let gaitPhase = Math.random();
+  let recoil = 0;
   let lastFlinch = 0;
   let dying = false;
   const meshes: THREE.Mesh[] = [];
@@ -372,14 +410,16 @@ function humanoidRig(kind: "clone" | "b1", t: Template): Rig {
   const pole = new THREE.Vector3(), target = new THREE.Vector3(), axis = new THREE.Vector3();
 
   return {
-    root, head: bone("Head"), muzzle: named("muzzle"), meshes: isClone ? [] : meshes, height: t.height, hipHeight: t.hipHeight,
+    root, head, muzzle: named("muzzle"),
+    laserSight: kind === "b1_sniper" ? targetingBeam(named("muzzle")) : undefined,
+    meshes: isClone ? [] : meshes, height: t.height, hipHeight: t.hipHeight,
     animate(pose: Pose) {
       const speed = pose.stride * 3;
       const weights = gaitWeights(speed);
       // Advance one shared gait phase; stride length scales with speed so feet roughly match the ground.
       const cycle = speed < .2 ? 2.5 : THREE.MathUtils.clamp(1.9 - speed * .2, .65, 1.4);
       gaitPhase = (gaitPhase + pose.delta / cycle) % 1;
-      const crouch = isClone || kind === "b1" ? pose.crouch : 0;
+      const crouch = pose.crouch;
       gaits.forEach((a, i) => {
         if (!a) return;
         a.setEffectiveWeight(weights[i] * (1 - crouch));
@@ -399,7 +439,17 @@ function humanoidRig(kind: "clone" | "b1", t: Template): Rig {
       axis.copy(LEFT).applyQuaternion(root.getWorldQuaternion(_q)).normalize();
       const pitch = THREE.MathUtils.clamp(pose.aimPitch, -.7, .7) * .5;
       for (const s of spine) rotateWorld(s, new THREE.Quaternion().setFromAxisAngle(axis, pitch));
-      placeRifle(pitch * 2);
+      if (!isClone) {
+        // Keep the sensor axis on target, independent of the human clip's idle head turns.
+        const look = root.getWorldQuaternion(_q).multiply(new THREE.Quaternion().setFromEuler(
+          new THREE.Euler(pitch * 2 - .083 + pose.flinch*.18, -.49 + Math.sin(pose.time*1.6)*.044, 0),
+        )).multiply(headRest);
+        head.quaternion.copy(head.parent!.getWorldQuaternion(new THREE.Quaternion()).invert()).multiply(look);
+      }
+      recoil = pose.firing ? (kind === "b1_sniper" ? .055 : .024) : recoil * Math.exp(-pose.delta * 20);
+      placeRifle(pitch * 2 - recoil * .52);
+      rifle.position.z -= recoil;
+      rifle.updateMatrixWorld(true);
       // Hands on the rifle.
       const down = new THREE.Vector3(0, -1, 0);
       const back = new THREE.Vector3(0, 0, -1).applyQuaternion(root.getWorldQuaternion(_q));
@@ -428,7 +478,7 @@ function humanoidRig(kind: "clone" | "b1", t: Template): Rig {
 }
 
 /** B2: walk / ready-weapon clips, torso pitched to aim, wrist blaster. */
-function b2Rig(t: Template): Rig {
+function b2Rig(t: Template, heavy: boolean): Rig {
   const root = SkeletonUtils.clone(t.root) as THREE.Group;
   const named = (name: string) => root.getObjectByName(name)!;
   const mixer = new THREE.AnimationMixer(root);
@@ -447,6 +497,39 @@ function b2Rig(t: Template): Rig {
   const mesh = root.getObjectByProperty("isSkinnedMesh", true) as THREE.SkinnedMesh;
   const meshes: THREE.Mesh[] = [];
   root.traverse((object) => { if (object instanceof THREE.Mesh && object.name.startsWith("hitbox")) meshes.push(object); });
+  const wrist = named("palmr_026"), rightElbow = named("forearmr_025");
+  const muzzle = joint(root, 0, 0, 0);
+  // The small red chest indicator follows the articulated breastplate.
+  const indicator = assembly(root,"b2-signal",a => {
+    a.oval(metal.red,[0,0,0],[.019,.019,.013]);
+  });
+  const equipment: THREE.Mesh[] = [];
+  let rocketMuzzle: THREE.Group | undefined;
+  const shield = heavy ? buildDeflectorShield(1.28, .96) : undefined;
+  const leftArm = named("bicepl_015"), elbow = named("forearml_016"), palm = named("palml_017");
+  if (shield) {
+    shield.mesh.visible = false;
+    root.add(shield.mesh);
+    // Left forearm fairing and the yellow ID bars on the left shoulder.
+    const pod = assembly(root, "b2-ha", a => {
+      a.link(metal.iron, [0,0,-.08], [0,0,.48], .12,.15,20);
+      a.link(metal.slate, [0,0,.03], [0,0,.33], .14,.166,20);
+      a.link(metal.black, [0,0,.42], [0,0,.56], .161,.15,24);
+      a.link(metal.iron, [0,0,.54], [0,0,.58], .152,.14,24);
+      a.link(metal.gasket, [0,0,.58], [0,0,.582], .115,.115,24);
+      a.link(metal.yellow, [0,0,.37], [0,0,.394], .15);
+      for (const s of [-1,1]) {
+        a.box(metal.gunmetal,[s*.149,0,.17],[.04,.093,.34]);
+        for(let i=0;i<5;i++) a.box(metal.black,[s*.17,0,.075+i*.04],[.005,.07,.018],0);
+      }
+    });
+    const badge = assembly(root, "b2-id", a => {
+      for (const x of [-.028,.028]) a.box(metal.yellow,[x,0,0],[.036,.127,.012],.004,[.57,.3,-.27]);
+    });
+    equipment.push(pod, badge);
+    meshes.push(pod);
+    rocketMuzzle = joint(root, 0, 0, 0);
+  }
   // Shatter groups: fingers and controls fold into their nearest major bone.
   const major = new Set(["torso_013", "waist_011", "thighl_034", "thighr_037", "shinl_035", "shinr_038", "bicepl_015", "bicepr_024", "forearml_016", "forearmr_025", "footl_03", "footr_07", "palml_017", "palmr_026"]);
   const groupOf = (bone: THREE.Bone): THREE.Bone => {
@@ -455,9 +538,11 @@ function b2Rig(t: Template): Rig {
     return (b as THREE.Bone) ?? bone;
   };
   let phase = Math.random();
-  const axis = new THREE.Vector3();
+  const axis = new THREE.Vector3(), forward = new THREE.Vector3(0,0,1);
+  const direction = new THREE.Vector3(), offset = new THREE.Vector3();
+  const localPosition = (bone: THREE.Object3D, out: THREE.Vector3) => root.worldToLocal(bone.getWorldPosition(out));
   return {
-    root, head: named("head"), muzzle: named("muzzle"), meshes, height: t.height, hipHeight: t.hipHeight,
+    root, head: named("head"), muzzle, rocketMuzzle, shield: shield?.mesh, shieldUniforms: shield?.uniforms, meshes, height: t.height, hipHeight: t.hipHeight,
     animate(pose: Pose) {
       const speed = pose.stride * 3;
       const moving = THREE.MathUtils.clamp(speed / 1.2, 0, 1);
@@ -473,16 +558,40 @@ function b2Rig(t: Template): Rig {
       axis.set(1, 0, 0).applyQuaternion(root.getWorldQuaternion(_q)).normalize();
       const pitch = THREE.MathUtils.clamp(pose.aimPitch - pose.flinch * .3, -.6, .6);
       rotateWorld(torso, new THREE.Quaternion().setFromAxisAngle(axis, pitch));
+      if (indicator.parent === root) {
+        localPosition(torso,indicator.position).add(offset.set(.189,.224,.25));
+        torso.attach(indicator);
+        equipment.push(indicator);
+      }
+      localPosition(wrist, muzzle.position);
+      direction.copy(muzzle.position).sub(localPosition(rightElbow, offset)).normalize();
+      muzzle.position.addScaledVector(direction, .08);
+      muzzle.position.y += .065;
+      if (rocketMuzzle) {
+        const [pod, badge] = equipment;
+        direction.set(0, -Math.sin(pitch), Math.cos(pitch));
+        const worldDir = direction.clone().applyQuaternion(root.getWorldQuaternion(_q));
+        // The stock "ready" clip leaves the second arm hanging. Lift it with the torso.
+        for (const [from, to] of [[leftArm, elbow], [elbow, palm]]) {
+          const current = to.getWorldPosition(_a).sub(from.getWorldPosition(_b)).normalize();
+          rotateWorld(from, _q.setFromUnitVectors(current, worldDir));
+        }
+        localPosition(elbow, pod.position);
+        pod.quaternion.setFromUnitVectors(forward, direction);
+        rocketMuzzle.position.copy(pod.position).addScaledVector(direction, .6);
+        localPosition(leftArm, badge.position).add(offset.set(.008,.081,.118).applyQuaternion(pod.quaternion));
+        badge.quaternion.copy(pod.quaternion);
+      }
     },
     animateDeath() { /* B2s shatter; never left lying. */ },
-    pieces: () => bakePieces(mesh, groupOf),
+    pieces: () => [...bakePieces(mesh, groupOf), ...equipment],
   };
 }
 
 /** A rig built from the loaded model for `kind`, or null to fall back to the procedural one. */
 export function buildModelRig(kind: ActorKind): Rig | null {
-  if (kind !== "b1" && kind !== "b2" && kind !== "clone") return null;
+  if (kind !== "b1" && kind !== "b1_sniper" && kind !== "b2" && kind !== "b2_boss" && kind !== "clone") return null;
   const t = template(kind);
   if (!t) return null;
-  return kind === "b2" ? b2Rig(t) : humanoidRig(kind, t);
+  return kind === "b2" || kind === "b2_boss" ? b2Rig(t, kind === "b2_boss") : humanoidRig(kind, t);
 }

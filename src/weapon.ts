@@ -2,6 +2,8 @@ import * as THREE from "three";
 import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import type { BlasterVoice } from "./audio";
 import type { WeaponId } from "./config";
+import { reflectSky } from "./armor";
+import { addWear } from "./surfaces";
 import { glowTexture, grimeTextures } from "./textures";
 
 export type WeaponSpec = {
@@ -184,6 +186,15 @@ export class Viewmodel {
     const grey = new THREE.MeshStandardMaterial({ color: 0x8ea1ab, metalness: .58, roughness: .34 });
     const black = new THREE.MeshStandardMaterial({ color: 0x2a3c45, metalness: .3, roughness: .58 });
     const armor = new THREE.MeshStandardMaterial({ ...white, color: 0xc4c8c6, metalness: .14, roughness: 1 });
+    const coating = grimeTextures(915, [206, 214, 218], .7);
+    for (const finish of [gunmetal, darkMetal, grey, black]) {
+      finish.map = coating.map;
+      finish.normalMap = coating.normalMap;
+      finish.normalScale.setScalar(.17);
+      finish.roughness += .1;
+      addWear(finish, .68, .047, 2);
+      reflectSky(finish);
+    }
     const glove = new THREE.MeshStandardMaterial({ color: 0x21282d, metalness: .08, roughness: .76 });
     const blue = new THREE.MeshStandardMaterial({ color: 0x0b1a22, emissive: 0x52c8ff, emissiveIntensity: 1.25 });
     const lens = new THREE.MeshStandardMaterial({ color: 0x244f66, metalness: .7, roughness: .14, emissive: 0x0a2738, emissiveIntensity: .45 });
@@ -365,6 +376,7 @@ export class Viewmodel {
     const rightHand = new THREE.Group();
     rightHand.position.set(...rightPos);
     rightHand.rotation.set(.32, 0, 0);
+    rightHand.name = "gauntlet";
     parent.add(rightHand);
     add(new RoundedBoxGeometry(.06, .085, .1, 2, .02), glove, .012, -.01, 0, 0, 0, 0, rightHand);
     add(new RoundedBoxGeometry(.02, .02, .07, 1, .008), glove, -.024, .03, -.04, 0, 0, 0, rightHand);
@@ -373,10 +385,40 @@ export class Viewmodel {
 
     const leftHand = new THREE.Group();
     leftHand.position.set(...leftPos);
+    leftHand.name = "gauntlet";
     parent.add(leftHand);
     add(new RoundedBoxGeometry(.075, .06, .1, 2, .02), glove, -.02, -.02, 0, 0, 0, .3, leftHand);
     add(new RoundedBoxGeometry(.07, .065, .08, 1, .02), glove, -.04, -.07, .05, .9, -.5, .4, leftHand);
     add(new RoundedBoxGeometry(.08, .085, .26, 2, .025), armor, -.1, -.17, .17, .9, -.5, .4, leftHand);
+  }
+
+  /** Share the rendered props and their animations with the shoulder camera.
+   * The actor supplies its own hands, grip transform and scene lighting. */
+  dressTrooper(root: THREE.Group, muzzle: THREE.Object3D): () => void {
+    const mount = root.getObjectByName("rifle");
+    if (!mount) return () => {};
+    for (const part of mount.children) if (part instanceof THREE.Mesh) part.visible = false;
+    const models = WEAPON_ORDER.map(id => {
+      const source = this.rigs[id];
+      const copy = source.group.clone();
+      const animated = source.cell ?? source.barrels;
+      const moving = animated ? copy.children[source.group.children.indexOf(animated)] : null;
+      for (const child of [...copy.children]) if (child.name === "gauntlet") copy.remove(child);
+      copy.rotation.y = Math.PI;
+      copy.traverse(o => { if (o instanceof THREE.Mesh) o.receiveShadow = true; });
+      mount.add(copy);
+      return () => {
+        copy.visible = id === this.active;
+        if (!copy.visible) return;
+        muzzle.position.copy(source.muzzle.position).applyQuaternion(copy.quaternion);
+        if (animated && moving) {
+          moving.visible = animated.visible;
+          moving.position.copy(animated.position);
+          moving.quaternion.copy(animated.quaternion);
+        }
+      };
+    });
+    return () => { for (const sync of models) sync(); };
   }
 
   private syncMuzzle(): void {

@@ -4,7 +4,7 @@ import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer
 import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
-import type { ActorKind } from "./actors";
+import { buildRig, type ActorKind, type Rig } from "./actors";
 import { GameAudio } from "./audio";
 import { ACTOR_NAMES, Actor, Battle, type Target } from "./battle";
 import {
@@ -44,13 +44,13 @@ const FLOOD_FLARE = new THREE.Color(1, .88, .7);
 const SEARCH_FLARE = new THREE.Color(.85, .93, 1);
 const FIRE_FLARE = new THREE.Color(1, .5, .2);
 const LAMP_FLARE = new THREE.Color(1, .85, .62);
-const MOON_DIRECTION = new THREE.Vector3(-60, 90, 40).normalize();
-const MOON_COLOR = new THREE.Color(0xa9d2ff);
+const MOON_DIRECTION = new THREE.Vector3(-34, 44, -90).normalize();
+const MOON_COLOR = new THREE.Color(0xc7e7ff);
 const LIGHTNING_COLOR = new THREE.Color(0xdcebff);
 const OUTDOOR_SKY = new THREE.Color(0x7aa4bb);
 const OUTDOOR_GROUND = new THREE.Color(0x06090c);
-const INDOOR_SKY = new THREE.Color(0x9db3c0);
-const INDOOR_GROUND = new THREE.Color(0x3a4248);
+const INDOOR_SKY = new THREE.Color(0x80a7ed);
+const INDOOR_GROUND = new THREE.Color(0x334777);
 
 const EYE_HEIGHT = 1.66;
 const CROUCH_EYE = 1.08;
@@ -108,6 +108,7 @@ const GRADE_SHADER = {
   uniforms: {
     tDiffuse: { value: null },
     uTime: { value: 0 },
+    uInterior: { value: 0 },
     uDamage: { value: 0 },
     uLowHealth: { value: 0 },
     uFlash: { value: 0 },
@@ -122,7 +123,7 @@ const GRADE_SHADER = {
     void main() { vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
   fragmentShader: /* glsl */ `
     uniform sampler2D tDiffuse;
-    uniform float uTime, uDamage, uLowHealth, uFlash, uAds, uRain, uAspect, uScope;
+    uniform float uInterior, uTime, uDamage, uLowHealth, uFlash, uAds, uRain, uAspect, uScope;
     uniform vec2 uScopeShift;
     varying vec2 vUv;
     const float SCOPE_R = .46;
@@ -168,8 +169,13 @@ const GRADE_SHADER = {
       col.b = texture2D(tDiffuse, uv - c * ca).b;
       col += rain.z * .025;
       float luma = dot(col, vec3(.299, .587, .114));
-      col += vec3(-.006, .004, .014) * (1. - luma);
-      col = mix(col, col * vec3(1.03, 1., .96), smoothstep(.4, .9, luma));
+      // A steel-blue toe outside and a deeper indigo fill inside. Protect
+      // neutral highlights, where the lightning and the clone plates peak.
+      float mids = 4. * luma * (1. - luma);
+      vec3 cold = mix(vec3(-.021, .009, .023),vec3(-.018, .002, .062),uInterior);
+      col = mix(vec3(luma),col,.89) + cold * mids;
+      col += .13 * (col - .5) * mids;
+      col = max(vec3(.004,.009,.016), col);
       float desat = uLowHealth * .55;
       col = mix(col, vec3(luma), desat);
       col += vec3(.55, .02, 0.) * uLowHealth * smoothstep(.12, .5, r2) * (.55 + .45 * sin(uTime * 7.));
@@ -235,6 +241,12 @@ export class KaminoGame {
   private readonly controls: PointerLockControls;
   private readonly timer = new THREE.Timer();
   private readonly raycaster = new THREE.Raycaster();
+  private shoulderView = false;
+  private trooper?: Rig;
+  private syncTrooper?: () => void;
+  private readonly eyePosition = new THREE.Vector3();
+  private readonly boom = new THREE.Vector3();
+  private lastPoseShot = 0;
   private readonly audio = new GameAudio();
   private readonly viewmodel = new Viewmodel();
   private readonly reflections = new WetReflections();
@@ -242,7 +254,7 @@ export class KaminoGame {
   private readonly fog = new THREE.FogExp2(0x0b1b25, .0085);
   private readonly hemi = new THREE.HemisphereLight(OUTDOOR_SKY, OUTDOOR_GROUND, .55);
   private readonly moon = new THREE.DirectionalLight(0xa9d2ff, 1.35);
-  private readonly fill = new THREE.PointLight(0xd6e6ee, 0, 18, 1);
+  private readonly fill = new THREE.PointLight(0xb7d5ff, 0, 18, 1.55);
   private materials!: Materials;
   private world!: World;
   private env!: Environment;
@@ -336,7 +348,7 @@ export class KaminoGame {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = .85;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
     this.root.prepend(this.renderer.domElement);
     this.controls = new PointerLockControls(this.camera, this.renderer.domElement);
     this.camera.rotation.order = "YXZ";
@@ -375,6 +387,7 @@ export class KaminoGame {
     this.materials = new Materials(this.renderer.capabilities.getMaxAnisotropy(), surfaces);
     this.reflections.patch(this.materials.deck);
     this.reflections.patch(this.materials.deckDark);
+    this.reflections.patch(this.materials.interiorFloor);
     this.materials.wetDecks();
     await progress(.35, "Raising Tipoca City…");
     this.world = new World(this.scene, this.materials);
@@ -661,6 +674,8 @@ export class KaminoGame {
       spot.shadow.camera.near = 1;
       spot.shadow.camera.far = 60;
       spot.shadow.autoUpdate = false;
+      // PCF requires a valid depth comparison texture even for an idle, zero-intensity slot.
+      spot.shadow.needsUpdate = true;
       spot.position.set(0, -500, 0);
       this.scene.add(spot, spot.target);
       this.shadowSpots.push(spot);
@@ -791,7 +806,7 @@ export class KaminoGame {
     this.reflections.scale = quality === "high" ? .5 : .33;
     this.hazePass.enabled = quality !== "low";
     this.flarePass.enabled = quality !== "low";
-    this.compositePass.motionBlur = quality === "low" ? 0 : .55;
+    this.compositePass.motionBlur = quality === "low" ? 0 : .31;
     this.floodShadows = quality === "high";
     for (const spot of this.shadowSpots) spot.castShadow = this.floodShadows;
     this.viewSize = { width: -1, height: -1 };
@@ -802,7 +817,6 @@ export class KaminoGame {
       this.moon.shadow.map?.dispose();
       this.moon.shadow.map = null;
     }
-    this.renderer.shadowMap.type = quality === "low" ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     this.renderer.shadowMap.needsUpdate = true;
   }
 
@@ -1087,6 +1101,8 @@ export class KaminoGame {
       if (event.code === "Tab") event.preventDefault();
       this.keys.add(event.code);
       if (!this.running) return;
+      if (event.code === "KeyP" && !event.repeat) this.shoulderView = !this.shoulderView;
+      if (event.code === "KeyH" && !event.repeat) this.$("#hud").classList.toggle("clean-view");
       if (event.code === "Digit1") this.switchWeapon("dc15a");
       if (event.code === "Digit2") this.switchWeapon("dc15s");
       if (event.code === "Digit3") this.switchWeapon("z6");
@@ -1160,6 +1176,7 @@ export class KaminoGame {
   }
 
   private placePlayerCamera(lookTarget: THREE.Vector2): void {
+    this.indoorSent = -1;
     this.camera.position.copy(this.feet).setY(this.feet.y + EYE_HEIGHT);
     this.camera.lookAt(lookTarget.x, 1.5, lookTarget.y);
     this.viewmodel.root.visible = true;
@@ -1232,16 +1249,64 @@ export class KaminoGame {
     this.audio.setListener(this.camera.position, this.camera.quaternion);
     this.audio.update(delta, this.health);
     if (simulating || !this.started) this.updateAmbientBattle(delta);
+    // Only the render pass leaves the helmet. Restore the original transform
+    // before the next simulation tick or a mouse event can use it.
+    this.eyePosition.copy(this.camera.position);
+    this.placeShoulderCamera(delta);
     this.updateHudFrame(delta);
     this.render();
+    this.camera.position.copy(this.eyePosition);
+    this.camera.updateMatrixWorld();
     this.watchPerformance();
+  }
+
+  private placeShoulderCamera(delta: number): void {
+    if (this.trooper) this.trooper.root.visible = false;
+    if (!this.shoulderView || !this.started || this.dead || this.ended || this.aiming ||
+        this.ads > .05 || this.interactive.mountedTurret) return;
+    const offset = this.boom.set(.67, .21, 1.94).applyQuaternion(this.camera.quaternion);
+    const length = offset.length();
+    this.raycaster.set(this.eyePosition, offset.normalize());
+    this.raycaster.firstHitOnly = true;
+    this.raycaster.far = length + .18;
+    const wall = this.raycaster.intersectObjects([...this.world.shootables, ...this.interactive.shootables], false)[0];
+    const distance = wall ? wall.distance - .18 : length;
+    // Mounted emplacements are outside the world's static raycast batches.
+    // Use a clearance radius so their transparent screens don't fill the view.
+    for (const { root } of this.interactive.turrets) {
+      const center = root.position.clone();
+      center.y += 1.4;
+      if (center.distanceTo(this.eyePosition) < distance + 1.1 &&
+          this.raycaster.ray.distanceToPoint(center) < 1.1) return;
+    }
+    if (distance < .86) return;
+    if (!this.trooper) {
+      this.trooper = buildRig("clone");
+      this.syncTrooper = this.viewmodel.dressTrooper(this.trooper.root, this.trooper.muzzle);
+      this.scene.add(this.trooper.root);
+    }
+    this.syncTrooper?.();
+    const rig = this.trooper;
+    rig.root.visible = true;
+    rig.root.position.copy(this.feet);
+    rig.root.rotation.y = this.camera.rotation.y + Math.PI;
+    rig.animate({
+      delta: this.paused ? 0 : delta, phase: this.bob, time: this.time, flinch: 0,
+      stride: Math.min(1.85, Math.hypot(this.velocity.x, this.velocity.z) / 3),
+      crouch: this.crouch, aimPitch: -this.camera.rotation.x,
+      firing: this.lastPoseShot !== this.shotsFired,
+    });
+    this.lastPoseShot = this.shotsFired;
+    this.viewmodel.root.visible = false;
+    this.camera.position.addScaledVector(offset, distance);
+    this.camera.updateMatrixWorld();
   }
 
   private updateIndoor(delta: number): void {
     const eye = this.camera.position;
     const roof = this.world.nav.roofAt(eye.x, eye.z);
     const target = roof !== null && eye.y < roof ? 1 : 0;
-    this.indoor = THREE.MathUtils.lerp(this.indoor, target, Math.min(1, delta * 2.5));
+    this.indoor = this.indoorSent < 0 ? target : THREE.MathUtils.lerp(this.indoor, target, Math.min(1, delta * 2.5));
     if (Math.abs(this.indoor - this.indoorSent) > .01) {
       this.indoorSent = this.indoor;
       this.audio.setIndoor(this.indoor);
@@ -1258,6 +1323,7 @@ export class KaminoGame {
       this.camera.rotateZ(Math.sin(t * .7) * shake * .01);
     }
     const flash = this.env.flash.strength * (1 - this.indoor * .7);
+    this.grade.uniforms.uInterior.value = this.indoor;
     (this.grade.uniforms.uTime as THREE.IUniform).value = this.time;
     (this.grade.uniforms.uFlash as THREE.IUniform).value = flash;
     (this.grade.uniforms.uAds as THREE.IUniform).value = this.ads;
@@ -1323,10 +1389,11 @@ export class KaminoGame {
     const flash = this.env.flash.strength * (1 - this.indoor * .8);
     this.hemi.color.lerpColors(OUTDOOR_SKY, INDOOR_SKY, this.indoor);
     this.hemi.groundColor.lerpColors(OUTDOOR_GROUND, INDOOR_GROUND, this.indoor);
-    this.hemi.intensity = THREE.MathUtils.lerp(.32, .55, this.indoor) + flash * 2.4;
-    this.fill.intensity = 2 * this.indoor;
-    this.moon.intensity = (1.1 + flash * 5) * (1 - this.indoor * .7);
-    this.fog.color.setRGB(.024 + flash * .1, .058 + flash * .14, .082 + flash * .17);
+    this.hemi.intensity = THREE.MathUtils.lerp(.55, .77, this.indoor) + flash * 2.4;
+    this.fill.intensity = THREE.MathUtils.lerp(.53, 1.06, this.indoor);
+    this.fog.density = THREE.MathUtils.lerp(.008, .0042, this.indoor);
+    this.moon.intensity = (1.82 + flash * 4.4) * (1 - this.indoor * .9);
+    this.fog.color.setRGB(.032 + flash * .1, .071 + flash * .14, .105 + flash * .17);
     const texel = 96 / this.moon.shadow.mapSize.x;
     const cx = Math.round(this.feet.x / texel) * texel, cz = Math.round(this.feet.z / texel) * texel;
     this.moon.target.position.set(cx, 0, cz);
@@ -1696,7 +1763,7 @@ export class KaminoGame {
 
     const muzzle = this.scope > .5
       ? this.camera.position.clone().addScaledVector(direction, 1.4).addScaledVector(up, -.06)
-      : this.viewmodel.muzzle.getWorldPosition(new THREE.Vector3());
+      : (this.trooper?.root.visible ? this.trooper.muzzle : this.viewmodel.muzzle).getWorldPosition(new THREE.Vector3());
 
     this.performHitscanShot(this.camera.position, muzzle, direction, spec.damage, spec.headshotDamage, spec.shieldMultiplier, spec.boltSpeed, this.activeWeapon === "z6" ? 1.15 : 1);
     this.recoil(spec.recoilPitch, spec.recoilAds);
@@ -1740,9 +1807,9 @@ export class KaminoGame {
       const actor = hit.object.userData.actor as Actor | undefined;
       const prop = hit.object.userData.destructible as DestructibleProp | undefined;
       if (actor && actor.alive && actor.team === "separatist") {
-        const headshot = Boolean(hit.object.userData.head) && actor.shield <= 0;
+        const headshot = Boolean(hit.object.userData.head) && !actor.shieldActive;
         this.shotsHit++;
-        const hadShield = actor.shield > 0;
+        const hadShield = actor.shieldActive;
         this.effects.impact(hit.point, direction.clone().negate(), hadShield ? BOLT_COLORS.blue : new THREE.Color(5, 2.6, .9), false);
         if (!hadShield) this.audio.impact(hit.point, true);
         this.battle.damageActor(actor, headshot ? headshotDamage : damage, direction, true, headshot, { shieldMult });
@@ -2454,10 +2521,17 @@ export class KaminoGame {
     lines[2].style.transform = `translateY(${-gap - 9}px)`;
     lines[3].style.transform = `translateY(${gap}px)`;
     reticle.style.opacity = this.scope > .3 ? "0" : this.isSprinting() || this.reloadStart >= 0 ? ".2" : "1";
-    this.raycaster.setFromCamera(new THREE.Vector2(), this.camera);
+    this.raycaster.set(this.eyePosition, this.camera.getWorldDirection(new THREE.Vector3()));
     this.raycaster.far = 120;
     this.raycaster.firstHitOnly = true;
     const look = this.raycaster.intersectObjects([...this.battle.targetMeshes, ...this.interactive.shootables, ...this.world.shootables], false)[0];
+    // Reproject the helmet ray so nearby cover and targets retain correct parallax.
+    const aim = this.trooper?.root.visible
+      ? this.raycaster.ray.at(look?.distance ?? 120, new THREE.Vector3()).project(this.camera) : null;
+    for (const element of [reticle, this.$("#hit-marker")]) {
+      element.style.left = aim ? (50 + 50 * aim.x) + "%" : "";
+      element.style.top = aim ? (50 - 50 * aim.y) + "%" : "";
+    }
     reticle.classList.toggle("enemy", Boolean(look?.object.userData.actor || look?.object.userData.destructible));
 
     // Visor Tactical Scan screen-space tags
@@ -2611,7 +2685,7 @@ export class KaminoGame {
         ctx.beginPath();
         ctx.arc(rx, ry, 3.3, 0, Math.PI * 2);
         ctx.fill();
-        if (actor.shield > 0) {
+        if (actor.shieldActive) {
           ctx.strokeStyle = "#6fd8ff";
           ctx.lineWidth = 1.2;
           ctx.beginPath();

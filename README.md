@@ -22,6 +22,12 @@ Kill enough droids in a sector and the survivors **fall back** to the next one; 
 
 Under a roof the rain stops, your visor dries, lightning only reaches in through windows and doorways, the storm is muffled and blaster fire echoes off the walls.
 
+## Enemy silhouettes and movement
+
+The B1 infantry and scoped marksman share a skeleton and the B2 and B2-HA share the same heavy frame. The B2-HA carries its launcher on the left arm. Its second-phase shield is a game mechanic. The AQ-series has ridged shoulder plating, fin plates and a retracting sensor head. BX commandos have paired white sensors and step into their strafes. Droidekas fold to travel between positions, then plant their three feet and raise their shields to fire. The shield cannot absorb ordinary hits in transit.
+
+The shoulder view uses the same player position and aiming ray as the helmet view. It returns to first person when aiming, using a turret or backing up against a wall. On High, the storm deck and polished facility floors both use planar reflections. Low skips these and the extra weathering samples.
+
 ## Features
 
 - Tipoca City built procedurally: saucer platforms on stilts above a Gerstner-wave ocean, the great dome with a crashed Separatist lander still burning on top, the needle tower, hangar wing and a horizon of stilt cities
@@ -48,6 +54,8 @@ Under a roof the rain stops, your visor dries, lightning only reaches in through
 | Shift | Sprint |
 | Space | Jump |
 | C | Crouch |
+| P | Switch between helmet and shoulder view |
+| H | Hide or show the HUD |
 | Escape | Pause |
 
 ## Run locally
@@ -75,6 +83,9 @@ Build the production version with `pnpm build`. Add `?test` to the URL to skip t
 | `src/postfx.ts` | Depth-aware post: volumetric light, ambient occlusion, heat haze, lens flares, composite (motion blur + ADS blur) |
 | `src/envprobe.ts` | Dynamic environment reflections captured around the player |
 | `src/actors.ts` | Rig interface the AI drives; procedural fallback droids and clones; weapon models |
+| `src/armor.ts` | Shared armor geometry, painted metal, weathering and light response |
+| `src/specialists.ts` | AQ and BX articulated rigs and foot placement |
+| `src/droideka.ts` | Destroyer chassis, articulated tripod and rolling transformation |
 | `src/characters.ts` | Animated clone / B1 / B2 from the loaded models: clip blending, rifle IK, hit proxies, shatter pieces |
 | `src/retarget.ts` | Bakes animation-library clips onto other skeletons |
 | `src/airbattle.ts` | The dogfight overhead: fighter AI, bolts, shoot-downs, burning wrecks and crashes |

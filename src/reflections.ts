@@ -46,14 +46,17 @@ export class WetReflections {
         .replace("#include <opaque_fragment>", /* glsl */ `
           {
             vec2 ruv = vReflectCoord.xy / vReflectCoord.w;
-            ruv += normal.xy * .045;
+            // Only deviations from the geometric plane should distort the reflection.
+            vec3 deckNormal = mat3(viewMatrix) * vec3(0.,1.,0.);
+            ruv += (normal.xy - deckNormal.xy) * .073;
             float wet = clamp(1.25 - roughnessFactor * 1.9, 0., 1.);
             vec3 viewDir = normalize(vViewPosition);
             float facing = clamp(abs(dot(normal, viewDir)), 0., 1.);
             float f = 1. - facing;
             float fresnel = .03 + .97 * f * f * f * f;
-            vec3 reflected = textureLod(tReflect, ruv, roughnessFactor * 6.).rgb;
-            outgoingLight += min(reflected, vec3(2.5)) * fresnel * wet * uReflectStrength * 2.2;
+            vec3 reflected = textureLod(tReflect, ruv, roughnessFactor * 5.).rgb;
+            float coverage = smoothstep(0., .055, min(min(ruv.x,ruv.y),min(1.-ruv.x,1.-ruv.y)));
+            outgoingLight += min(reflected, vec3(4.)) * fresnel * wet * uReflectStrength * 1.42 * coverage;
           }
           #include <opaque_fragment>`);
     };

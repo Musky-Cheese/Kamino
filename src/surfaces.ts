@@ -125,15 +125,26 @@ export function addPuddles(material: THREE.MeshStandardMaterial, coverage = .5):
           return g;
         }`)
       .replace("#include <roughnessmap_fragment>", /* glsl */ `#include <roughnessmap_fragment>
-        float wet = sNoise(vSurfacePos.xz * .15) * .65 + sNoise(vSurfacePos.xz * .6 + 3.1) * .35;
+        vec2 deckPos = vSurfacePos.xz;
+        float wet = sNoise(deckPos * .23) * .54 + sNoise(deckPos * .8 + 3.1) * .31 + sNoise(deckPos * 3.5) * .15;
+        float spray = uDetail > .5 ? texture2D(uWeathering, deckPos * .34).g : 0.;
+        wet += (spray-.32)*.12;
         float puddle = smoothstep(${(1 - coverage * .5).toFixed(3)}, ${(1.08 - coverage * .5).toFixed(3)}, wet) * step(.7, vSurfaceNormal.y);
         diffuseColor.rgb *= mix(1., .45, puddle);
-        roughnessFactor = mix(roughnessFactor, .03, puddle);`)
+        roughnessFactor = mix(clamp(roughnessFactor + spray*.16, .21, .66), .075 + spray*.13, puddle);`)
       .replace("#include <normal_fragment_maps>", /* glsl */ `#include <normal_fragment_maps>
         // Standing water is flat: fade out the plating's normal map, then add the ripples.
-        normal = normalize(mix(normal, normalize((viewMatrix * vec4(0., 1., 0., 0.)).xyz), puddle * .85));
+        normal = normalize(mix(normal, normalize((viewMatrix * vec4(0., 1., 0., 0.)).xyz), puddle * .64));
+        if (uDetail > .5) {
+          // Fine stippling stays visible between puddles and scatters glints.
+          vec2 pits = texture2D(uWeathering,deckPos*.71).rg - vec2(.34);
+          normal = normalize(normal + mat3(viewMatrix) * vec3(pits.x,0.,pits.y)*.12);
+        }
         if (uDetail > .5 && puddle > .01) {
-          vec2 ripple = sRipples(vSurfacePos.xz, uTime) * puddle * .35;
+          vec2 ripple = sRipples(deckPos, uTime) * puddle * .19;
+          // Wind-sheared capillary waves break up smooth reflections at grazing angles.
+          vec2 sheet = deckPos*vec2(1.1,3.4) - vec2(.64,-.18)*uTime;
+          ripple += (texture2D(uWeathering, sheet*.18).rg - vec2(.34))*.094*puddle;
           normal = normalize(normal + mat3(viewMatrix) * vec3(ripple.x, 0., ripple.y));
         }`);
   });
@@ -151,9 +162,9 @@ export function addWear(material: THREE.MeshStandardMaterial, dirt: number, rust
           vec3 w = texture2D(uWeathering, vMapUv * ${tiling.toFixed(1)}).rgb;
           wDirt = w.g * ${dirt.toFixed(2)};
           wRust = smoothstep(.3, .85, w.b) * ${rust.toFixed(2)};
-          diffuseColor.rgb = mix(diffuseColor.rgb * (1. - wDirt * .5), vec3(.32, .16, .07), wRust);
+          diffuseColor.rgb = mix(diffuseColor.rgb * (1. - wDirt * .5), vec3(.135, .063, .025), wRust);
         }`)
       .replace("#include <roughnessmap_fragment>", /* glsl */ `#include <roughnessmap_fragment>
-        roughnessFactor = clamp(roughnessFactor + wRust * .4 + wDirt * .25, 0., 1.);`);
+        roughnessFactor = clamp(roughnessFactor + wRust * .31 + wDirt * .19, .2, .86);`);
   });
 }

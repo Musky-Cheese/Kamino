@@ -36,7 +36,7 @@ const SKY_GLSL = /* glsl */ `
   vec3 skyColor(vec3 d) {
     float h = max(d.y, 0.0);
     vec3 zenith = vec3(.008, .02, .032);
-    vec3 horizon = vec3(.05, .105, .14);
+    vec3 horizon = vec3(.085, .156, .204);
     vec3 col = mix(horizon, zenith, pow(h, .42));
     vec2 uv = d.xz / max(d.y + .14, .06) * .8 + vec2(uTime * .01, uTime * .018);
     float c1 = fbm(uv * 1.15);
@@ -44,6 +44,11 @@ const SKY_GLSL = /* glsl */ `
     float cloud = smoothstep(.32, .82, c1 * .72 + c2 * .38);
     vec3 cloudCol = mix(vec3(.022, .045, .062), vec3(.085, .14, .18), c2);
     col = mix(col, cloudCol, cloud * smoothstep(-.04, .22, d.y));
+    // Backlight filtering through broken layers of cloud beyond the causeway.
+    float opening = pow(max(dot(d, normalize(vec3(-.28,.245,-1.))), 0.), 9.);
+    float breakUp = smoothstep(.28,.75,c2 + .23*(c1-.45));
+    col *= .68 + .54*breakUp;
+    col += vec3(.3,.49,.67)*opening*(.13+breakUp*breakUp)*(1.-cloud*.56);
     float focus = pow(max(dot(d, uFlashDir), 0.), 6.);
     col += uFlash * vec3(.5, .7, .95) * (cloud * .9 + .12) * (.25 + focus * 2.2);
     col = mix(col, vec3(.03, .06, .078), smoothstep(.02, -.18, d.y));
@@ -138,12 +143,12 @@ export class Environment {
         varying vec2 vUv;
         void main() {
           float r = length(vUv - .5) * 2.;
-          float ring = smoothstep(.62, .82, r) * smoothstep(1., .86, r);
-          float a = ring * (1. - vPhase) * .55;
+          float ring = smoothstep(.6, .84, r) * (1. - smoothstep(.85, 1., r));
+          float a = ring * (1. - vPhase) * .23;
           gl_FragColor = vec4(vec3(.72, .86, .95) * (1. + uFlash), a);
         }`,
     });
-    const splashGeometry = new THREE.PlaneGeometry(.32, .32).rotateX(-Math.PI / 2);
+    const splashGeometry = new THREE.PlaneGeometry(.16, .16).rotateX(-Math.PI / 2);
     const count = 200;
     this.splashes = new THREE.InstancedMesh(splashGeometry, this.splashMaterial, count);
     this.splashes.geometry.setAttribute("aPhase", new THREE.InstancedBufferAttribute(new Float32Array(count), 1));
@@ -267,7 +272,7 @@ export class Environment {
   }
 
   private buildRain(): THREE.Mesh {
-    const count = 4200;
+    const count = 7600;
     const base = new THREE.PlaneGeometry(1, 1);
     const geometry = new THREE.InstancedBufferGeometry();
     geometry.index = base.index;
@@ -297,19 +302,19 @@ export class Environment {
         void main() {
           vec3 box = vec3(56., 34., 56.);
           float speed = 22. + aOffset.w * 8.;
-          vec3 wind = vec3(-4.2, -speed, -1.6);
+          vec3 wind = vec3(6.4, -speed, -1.9);
           vec3 p = aOffset.xyz * box + wind * uTime;
           vec3 rel = mod(p - uCamera, box) - box * .5;
           vec3 world = uCamera + rel;
           if (sheltered(world)) { gl_Position = vec4(0., 0., -2., 1.); vUv = vec2(0.); vFade = 0.; return; }
           vec3 dir = normalize(wind);
-          float len = .7 + aOffset.w * .9;
+          float len = .36 + aOffset.w * .86;
           vec3 toCam = normalize(cameraPosition - world);
-          vec3 side = normalize(cross(dir, toCam)) * .018;
+          vec3 side = normalize(cross(dir, toCam)) * (.007 + .004 * aOffset.x);
           world += dir * position.y * len + side * position.x * 2.;
           vUv = uv;
           float d = length(rel);
-          vFade = smoothstep(27., 12., d) * smoothstep(1.2, 4., d);
+          vFade = (1. - smoothstep(14., 28., d)) * smoothstep(1.6, 4.5, d) * (.4 + .9*aOffset.z);
           gl_Position = projectionMatrix * viewMatrix * vec4(world, 1.0);
         }`,
       fragmentShader: /* glsl */ `
@@ -319,7 +324,7 @@ export class Environment {
         void main() {
           float across = 1. - abs(vUv.x - .5) * 2.;
           float along = smoothstep(0., .35, vUv.y) * smoothstep(1., .6, vUv.y);
-          float a = across * along * vFade * .13;
+          float a = across * along * vFade * .19;
           gl_FragColor = vec4(vec3(.58, .72, .82) * (1. + uFlash * 1.5), a);
         }`,
     });

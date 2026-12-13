@@ -131,6 +131,10 @@ export class Effects {
   /** Blaster bolt hitting a surface. */
   impact(position: THREE.Vector3, normal: THREE.Vector3, color: THREE.Color, surface: boolean): void {
     this.sparksAt(position, normal, color, surface ? 9 : 14, 5);
+    if (!surface && color.r > color.b) {
+      this.sparksAt(position, normal, new THREE.Color(9, 6.7, 3.9), 6, 7, 14);
+      this.smoke(position.clone().addScaledVector(normal, .06), .28, .84, 0xa4b5c1, .85, .38);
+    }
     this.glow(position.clone().addScaledVector(normal, .05), color.clone().multiplyScalar(.2), .9, .12);
     this.flash(position.clone().addScaledVector(normal, .3), color.clone().multiplyScalar(.12), 4, .12, 6);
     if (surface) {
@@ -264,6 +268,9 @@ export class Effects {
       piece.ttl -= delta;
       if (piece.ttl <= 0 || piece.mesh.position.y < -45) {
         this.scene.remove(piece.mesh);
+        // Only skin snapshots are unique. Rigid parts share geometry with live actors.
+        const fragment = piece.mesh.children[0] as THREE.Mesh;
+        if (fragment.userData.bakedDebris) fragment.geometry.dispose();
         this.debris.splice(i, 1);
         continue;
       }

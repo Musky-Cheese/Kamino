@@ -86,9 +86,9 @@ export class Materials {
 
     if (surfaces) {
       surfaceUniforms.uWeathering.value = surfaces.weathering;
-      this.deck = fromSet(surfaces.deck, 4, { color: 0xb3c2ca, metal: true, metalness: .75, roughness: .85 });
-      this.deckDark = fromSet(surfaces.deckDark, 2, { color: 0x75828a, metal: true, metalness: .8, roughness: .9 });
-      this.hull = fromSet(surfaces.hull, 2, { color: 0xf2f6f8, ao: true, metalness: .3, roughness: .8, normalScale: new THREE.Vector2(.8, .8) });
+      this.deck = fromSet(surfaces.deck, 4, { color: 0x96a9b5, metal: true, metalness: .77, roughness: .91 });
+      this.deckDark = fromSet(surfaces.deckDark, 2, { color: 0x99abb4, metal: true, metalness: .74, roughness: .73 });
+      this.hull = fromSet(surfaces.hull, 2, { color: 0xcfdbe2, ao: true, metalness: .46, roughness: .62, normalScale: new THREE.Vector2(.58, .58) });
       this.hullDark = fromSet(surfaces.hullDark, 2.5, { color: 0x7d8a92, metal: true, metalness: .7, roughness: .9 });
       this.trim = fromSet(surfaces.trim, 1, { color: 0xc2cdd3, metal: true, metalness: 1, roughness: .6 });
       // Cloned before weathering so the interior stays clean.
@@ -104,13 +104,19 @@ export class Materials {
       this.interior = this.hull.clone();
     }
     // A touch below the exterior white so the lining reads without going flat under the panel lights.
-    this.interior.color.set(0xdfe5e8);
-    this.interior.roughness = .55;
+    this.interior.color.set(0xb8c6d9);
+    this.interior.roughness = .46;
+    this.interior.normalScale.setScalar(.13);
+    this.interior.map = null;
+    this.interior.aoMap = null;
     // Mostly dielectric so the lining takes diffuse light from the fixtures instead of mirroring a dark room.
     this.interior.metalness = .12;
-    this.interiorFloor = this.deck.clone();
-    this.interiorFloor.color.set(0xc4ced3);
-    this.interiorFloor.roughness = .6;
+    this.interiorFloor = this.interior.clone();
+    this.interiorFloor.color.set(0xabbdd3);
+    this.interiorFloor.normalScale.setScalar(.048);
+    this.interiorFloor.roughnessMap = null;
+    this.interiorFloor.roughness = .235;
+    this.interiorFloor.metalness = .36;
     this.deckRaised = this.deck.clone();
     addPuddles(this.deckRaised, .35);
     this.window = new THREE.MeshStandardMaterial({ color: 0x050b10, metalness: .9, roughness: .06, emissive: 0x0a2230, emissiveIntensity: .6 });
@@ -121,10 +127,10 @@ export class Materials {
       this.window.roughnessMap = smudge;
       this.window.roughness = .35;
     }
-    this.windowLit = glow(0xffb978, 1.5);
-    this.warmLight = glow(0xffd79a, 1.7);
-    this.coolLight = glow(0x7fdcff, 1.6);
-    this.lampGlow = glow(0xffd79a, 1.05);
+    this.windowLit = glow(0xffdcab, 1.35);
+    this.warmLight = glow(0xffe5b2, 1.68);
+    this.coolLight = glow(0x71c4ff, 2.16);
+    this.lampGlow = glow(0xffedcc, 3.3);
     this.redLight = glow(0xff3020, 6);
     this.amberLight = glow(0xff9a3a, 4);
     this.hazard = new THREE.MeshStandardMaterial({ color: 0xd9a043, metalness: .3, roughness: .5 });
@@ -143,8 +149,8 @@ export class Materials {
 
   /** Puddles on the y = 0 decks. Call after the planar reflection patch, which replaces onBeforeCompile. */
   wetDecks(): void {
-    addPuddles(this.deck);
-    addPuddles(this.deckDark, .35);
+    addPuddles(this.deck, .86);
+    addPuddles(this.deckDark, .78);
   }
 
   /** Animated detail (rain ripples) follows the game clock. */
